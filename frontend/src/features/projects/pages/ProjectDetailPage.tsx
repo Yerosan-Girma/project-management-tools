@@ -95,6 +95,7 @@ export const ProjectDetailPage: React.FC = () => {
     role: string;
     inviteUrl: string | null;
     emailSent: boolean;
+    emailError?: string | null;
   } | null>(null);
 
   const { user } = useAuthStore();
@@ -335,11 +336,13 @@ export const ProjectDetailPage: React.FC = () => {
       } else {
         const inviteUrl = res?.token ? `${window.location.origin}/invitations/${res.token}` : null;
         const emailSent = res?.emailSent === true;
+        const emailError = res?.emailError || null;
         setInviteResult({
           email: inviteEmail.trim(),
           role: inviteEmailRole,
           inviteUrl,
           emailSent,
+          emailError,
         });
         if (emailSent) {
           toast.success(`Project invitation created for ${inviteEmail}`, {
@@ -347,7 +350,9 @@ export const ProjectDetailPage: React.FC = () => {
           });
         } else {
           toast.warning(`Project invitation created for ${inviteEmail}`, {
-            description: 'The email could not be sent. Copy and share the invitation link directly.',
+            description: emailError
+              ? `Email failed (${emailError}). Copy and share the invitation link directly.`
+              : 'The email could not be sent. Copy and share the invitation link directly.',
           });
         }
         queryClient.invalidateQueries({ queryKey: ['project-invitations', projectId] });
@@ -370,7 +375,9 @@ export const ProjectDetailPage: React.FC = () => {
         });
       } else {
         toast.warning(`Invitation link refreshed for ${email}`, {
-          description: 'The email could not be sent. Copy and share the refreshed invitation link.',
+          description: updated.emailError
+            ? `Email failed (${updated.emailError}). Copy and share the refreshed invitation link.`
+            : 'The email could not be sent. Copy and share the refreshed invitation link.',
         });
       }
       queryClient.setQueryData<WorkspaceInvitation[]>(['project-invitations', projectId], (prev = []) =>
@@ -1279,7 +1286,8 @@ export const ProjectDetailPage: React.FC = () => {
                     </span>
                   ) : (
                     <span>
-                      Invitation recorded for <strong>{inviteResult.email}</strong>. Please share the direct link below.
+                      Invitation recorded for <strong>{inviteResult.email}</strong>
+                      {inviteResult.emailError ? ` (Email failed: ${inviteResult.emailError})` : ''}. Please share the direct link below.
                     </span>
                   )}
                 </p>

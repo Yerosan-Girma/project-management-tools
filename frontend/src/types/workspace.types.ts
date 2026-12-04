@@ -33,6 +33,7 @@ export interface Workspace {
 export interface WorkspaceInvitation {
   id: string;
   emailSent?: boolean;
+  emailError?: string | null;
   deliveryStatus?: 'PENDING' | 'SENT' | 'FAILED' | 'RETRYING';
   workspaceId: string;
   projectId?: string | null;

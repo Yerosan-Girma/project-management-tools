@@ -16,6 +16,7 @@ const originalEnv = {
   SMTP_USER: env.SMTP_USER,
   SMTP_PASS: env.SMTP_PASS,
   SENDER_EMAIL: env.SENDER_EMAIL,
+  BREVO_API_KEY: env.BREVO_API_KEY,
   EMAIL_FROM: env.EMAIL_FROM,
   MAILTRAP_TOKEN: env.MAILTRAP_TOKEN,
   RESEND_API_KEY: env.RESEND_API_KEY,
@@ -31,6 +32,7 @@ describe('Email delivery configuration', () => {
     env.SMTP_USER = undefined;
     env.SMTP_PASS = undefined;
     env.SENDER_EMAIL = undefined;
+    env.BREVO_API_KEY = undefined;
     env.EMAIL_FROM = 'TeamFlow <noreply@teamflow.app>';
     env.MAILTRAP_TOKEN = undefined;
     env.RESEND_API_KEY = undefined;
@@ -116,5 +118,100 @@ describe('Email delivery configuration', () => {
 
     env.SMTP_USER = 'c6bf4c001@smtp-brevo.com';
     expect(resolveEmailSender()).toEqual({ name: 'TeamFlow', address: 'noreply@teamflow.app' });
+  });
+
+  it('retries via port 2525 and caches working transport when Brevo port 587 times out', async () => {
+    env.EMAIL_PROVIDER = 'smtp';
+    env.SMTP_HOST = 'smtp-relay.brevo.com';
+    env.SMTP_PORT = 587;
+    env.SMTP_USER = 'c6bf4c001@smtp-brevo.com';
+    env.SMTP_PASS = 'test-smtp-pass';
+    env.SENDER_EMAIL = 'yerosang463@gmail.com';
+
+    const primarySendMail = vi.fn().mockRejectedValue(new Error('Connection timeout'));
+    const fallbackSendMail = vi.fn().mockResolvedValue({ messageId: '<msg-2525@brevo>' });
+
+    const createTransportSpy = vi
+      .spyOn(nodemailer, 'createTransport')
+      .mockImplementationOnce(() => ({ sendMail: primarySendMail, close: vi.fn() }) as any)
+      .mockImplementationOnce(() => ({ sendMail: fallbackSendMail, close: vi.fn() }) as any);
+
+    const firstResult = await sendEmail({
+      to: 'invitee@example.com',
+      subject: 'Invite 1',
+      html: '<p>Hello 1</p>',
+    });
+
+    expect(firstResult.emailSent).toBe(true);
+    expect(createTransportSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ host: 'smtp-relay.brevo.com', port: 587 })
+    );
+    expect(createTransportSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ host: 'smtp-relay.brevo.com', port: 2525, secure: false })
+    );
+
+    // Second call should reuse cached port 2525 transport directly
+    const secondResult = await sendEmail({
+      to: 'invitee2@example.com',
+      subject: 'Invite 2',
+      html: '<p>Hello 2</p>',
+    });
+    expect(secondResult.emailSent).toBe(true);
+    expect(fallbackSendMail).toHaveBeenCalledTimes(2);
+    expect(createTransportSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends via Brevo HTTPS API (port 443) when EMAIL_PROVIDER=brevo or BREVO_API_KEY is set', async () => {
+    env.EMAIL_PROVIDER = 'brevo';
+    env.BREVO_API_KEY = 'xkeysib-test-key';
+    env.SENDER_EMAIL = 'yerosang463@gmail.com';
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ messageId: '<brevo-api-1>' }),
+    } as Response);
+
+    const result = await sendEmail({
+      to: 'invitee@example.com',
+      subject: 'Brevo API Invite',
+      html: '<p>Join TeamFlow</p>',
+    });
+
+    expect(result.emailSent).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.brevo.com/v3/smtp/email',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ 'api-key': 'xkeysib-test-key' }),
+      })
+    );
+  });
+
+  it('sends via Resend HTTPS API (port 443) when EMAIL_PROVIDER=resend', async () => {
+    env.EMAIL_PROVIDER = 'resend';
+    env.RESEND_API_KEY = 're_test_key';
+    env.SENDER_EMAIL = 'yerosang463@gmail.com';
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 're_msg_1' }),
+    } as Response);
+
+    const result = await sendEmail({
+      to: 'invitee@example.com',
+      subject: 'Resend API Invite',
+      html: '<p>Join TeamFlow</p>',
+    });
+
+    expect(result.emailSent).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.resend.com/emails',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ Authorization: 'Bearer re_test_key' }),
+      })
+    );
   });
 });

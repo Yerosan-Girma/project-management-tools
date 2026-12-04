@@ -49,6 +49,11 @@ export class SystemController {
     try {
       const transporter = getEmailTransporter();
       const sender = resolveEmailSender();
+      const usesHttpApi =
+        env.EMAIL_PROVIDER === 'mailtrap' ||
+        env.EMAIL_PROVIDER === 'brevo' ||
+        env.EMAIL_PROVIDER === 'resend' ||
+        (env.EMAIL_PROVIDER === 'smtp' && Boolean(env.BREVO_API_KEY?.trim() || env.SMTP_PASS?.trim().startsWith('xkeysib-')));
 
       ApiResponse.success(res, 'Email configuration status', {
         email_provider: env.EMAIL_PROVIDER,
@@ -56,11 +61,13 @@ export class SystemController {
         smtp_port: env.SMTP_PORT,
         smtp_user: env.SMTP_USER ? 'SET' : 'NOT SET',
         smtp_pass: env.SMTP_PASS ? 'SET' : 'NOT SET',
+        brevo_api_key: env.BREVO_API_KEY ? 'SET' : 'NOT SET',
+        resend_api_key: env.RESEND_API_KEY ? 'SET' : 'NOT SET',
         sender_email: env.SENDER_EMAIL || null,
         mailtrap_token: env.MAILTRAP_TOKEN ? 'SET' : 'NOT SET',
         email_from: env.EMAIL_FROM,
         resolved_sender: `${sender.name} <${sender.address}>`,
-        transporter_type: env.EMAIL_PROVIDER === 'mailtrap' || transporter ? 'configured' : 'not configured',
+        transporter_type: usesHttpApi ? 'http-api' : transporter ? 'configured' : 'not configured',
         environment: env.NODE_ENV,
       });
     } catch (error: any) {

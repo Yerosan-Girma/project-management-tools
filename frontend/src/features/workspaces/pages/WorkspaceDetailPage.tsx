@@ -170,7 +170,9 @@ export const WorkspaceDetailPage: React.FC = () => {
         });
       } else {
         toast.warning(`Invitation link refreshed for ${email}`, {
-          description: 'The email could not be sent. Copy and share the refreshed invitation link.',
+          description: updated.emailError
+            ? `Email failed (${updated.emailError}). Copy and share the refreshed invitation link.`
+            : 'The email could not be sent. Copy and share the refreshed invitation link.',
         });
       }
       queryClient.setQueryData<WorkspaceInvitation[]>(

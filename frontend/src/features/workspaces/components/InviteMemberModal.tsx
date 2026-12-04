@@ -36,6 +36,7 @@ export const InviteMemberModal: React.FC<InviteMemberModalProps> = ({
     email: string;
     inviteUrl: string | null;
     emailSent?: boolean;
+    emailError?: string | null;
   } | null>(null);
 
   const {
@@ -59,11 +60,13 @@ export const InviteMemberModal: React.FC<InviteMemberModalProps> = ({
       const created = await workspaceService.inviteMember(workspaceId, data.email, data.role as WorkspaceRole);
       const inviteUrl = created?.token ? `${window.location.origin}/invitations/${created.token}` : null;
       const emailSent = created.emailSent === true;
+      const emailError = created?.emailError || null;
 
       setInviteResult({
         email: data.email,
         inviteUrl,
         emailSent,
+        emailError,
       });
 
       if (emailSent) {
@@ -72,7 +75,9 @@ export const InviteMemberModal: React.FC<InviteMemberModalProps> = ({
         });
       } else {
         toast.warning(`Invitation registered for ${data.email}`, {
-          description: 'Copy the direct link below to share with your teammate.',
+          description: emailError
+            ? `Email failed (${emailError}). Copy the direct link below to share with your teammate.`
+            : 'Copy the direct link below to share with your teammate.',
         });
       }
 
@@ -110,7 +115,9 @@ export const InviteMemberModal: React.FC<InviteMemberModalProps> = ({
               <p className="text-emerald-700 dark:text-emerald-300">
                 {inviteResult.emailSent
                   ? 'Email invitation dispatched! If the recipient does not see it right away, remind them to check their Spam or Promotions tab.'
-                  : 'Invitation record created. You can share the direct invite link below.'}
+                  : inviteResult.emailError
+                    ? `Email delivery failed (${inviteResult.emailError}). You can share the direct invite link below.`
+                    : 'Invitation record created. You can share the direct invite link below.'}
               </p>
             </div>
           </div>

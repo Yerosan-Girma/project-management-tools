@@ -66,11 +66,12 @@ const envSchema = z.object({
     return cleaned ? cleaned : undefined;
   }),
   SENDER_EMAIL: z.string().optional().transform(emptyToUndefined),
+  BREVO_API_KEY: z.string().optional().transform(emptyToUndefined),
   MAILTRAP_TOKEN: z.string().optional().transform(emptyToUndefined),
   RESEND_API_KEY: z.string().optional().transform(emptyToUndefined),
   EMAIL_PROVIDER: z.preprocess(
     (val) => (val === undefined || val === null || String(val).trim() === '' ? 'smtp' : String(val).trim().toLowerCase()),
-    z.enum(['smtp', 'mailtrap', 'resend', 'console'])
+    z.enum(['smtp', 'brevo', 'mailtrap', 'resend', 'console'])
   ),
   EMAIL_FROM: z.string().optional().transform(emptyToUndefined),
 
