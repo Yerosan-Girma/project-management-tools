@@ -31,8 +31,6 @@ services:
         sync: false
       - key: EMAIL_PROVIDER
         value: smtp
-      - key: RESEND_API_KEY
-        sync: false
       - key: SMTP_HOST
         value: smtp-relay.brevo.com
       - key: SMTP_PORT
@@ -42,8 +40,6 @@ services:
       - key: SMTP_PASS
         sync: false
       - key: SENDER_EMAIL
-        sync: false
-      - key: MAILTRAP_TOKEN
         sync: false
       - key: EMAIL_FROM
         sync: false
