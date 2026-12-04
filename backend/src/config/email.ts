@@ -8,6 +8,57 @@ let transporter: Transporter<any> | null = null;
 let mailtrapClient: MailtrapClient | null = null;
 let isSimulatedTransport = false;
 
+const DEFAULT_PLACEHOLDER_SENDER = 'noreply@teamflow.app';
+
+/**
+ * Returns true when an SMTP username is an SMTP-relay login identifier
+ * (such as Brevo's `...@smtp-brevo.com`) rather than a real deliverable sender mailbox.
+ */
+export function isSmtpRelayLogin(address?: string): boolean {
+  if (!address) return false;
+  const lower = address.trim().toLowerCase();
+  return lower.endsWith('@smtp-brevo.com') || !lower.includes('@');
+}
+
+/**
+ * Resolves the sender name and email address from SENDER_EMAIL / EMAIL_FROM,
+ * falling back to SMTP_USER only when no real sender address is configured and
+ * SMTP_USER is itself a valid mailbox address (e.g., direct Gmail SMTP).
+ */
+export function resolveEmailSender(): { name: string; address: string } {
+  const rawFrom = env.EMAIL_FROM?.trim() || '';
+  const nameMatch = rawFrom.match(/^"?([^"<]+)"?\s*<[^>]+>$/);
+  const senderName = nameMatch?.[1]?.trim() || 'TeamFlow';
+
+  const explicitSenderEmail = env.SENDER_EMAIL?.trim();
+  const bracketedEmail = rawFrom.match(/<([^>]+)>/)?.[1]?.trim();
+  const plainFromEmail = rawFrom && !rawFrom.includes('<') && rawFrom.includes('@') ? rawFrom : undefined;
+  const fromEmail = bracketedEmail || plainFromEmail;
+
+  if (explicitSenderEmail) {
+    return { name: senderName, address: explicitSenderEmail };
+  }
+
+  if (fromEmail && fromEmail.toLowerCase() !== DEFAULT_PLACEHOLDER_SENDER) {
+    return { name: senderName, address: fromEmail };
+  }
+
+  const smtpUser = env.SMTP_USER?.trim();
+  if (env.EMAIL_PROVIDER === 'smtp' && smtpUser && !isSmtpRelayLogin(smtpUser)) {
+    return { name: senderName, address: smtpUser };
+  }
+
+  return { name: senderName, address: fromEmail || DEFAULT_PLACEHOLDER_SENDER };
+}
+
+function htmlToPlainText(html: string): string {
+  return html
+    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function getEmailTransporter(): Transporter<any> {
   if (transporter) return transporter;
 
@@ -28,6 +79,9 @@ export function getEmailTransporter(): Transporter<any> {
         port,
         secure: port === 465,
         auth: { user: smtpUser, pass: smtpPass },
+        connectionTimeout: 15000,
+        greetingTimeout: 15000,
+        socketTimeout: 25000,
       });
       logger.info(`📧 SMTP email transport configured via ${env.SMTP_HOST}:${port}`);
       break;
@@ -102,29 +156,21 @@ export interface SendEmailOptions {
 
 export async function sendEmail({ to, subject, text, html, category }: SendEmailOptions): Promise<{ emailSent: boolean; errorMessage?: string }> {
   try {
+    const sender = resolveEmailSender();
+    const plainText = text || htmlToPlainText(html);
+
     // Handle Mailtrap API using SDK
     if (env.EMAIL_PROVIDER === 'mailtrap') {
       if (!mailtrapClient) {
         mailtrapClient = new MailtrapClient({ token: env.MAILTRAP_TOKEN! });
       }
 
-      const configuredSender = env.EMAIL_FROM.match(/<([^>]+)>/)?.[1] || env.EMAIL_FROM.trim();
-      const senderName = 'TeamFlow';
-
-      const plainText =
-        text ||
-        html
-          .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-          .replace(/<[^>]+>/g, ' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-
       const recipients = Array.isArray(to) ? to.map(email => ({ email })) : [{ email: to }];
 
       const mailOptions: any = {
         from: {
-          email: configuredSender,
-          name: senderName,
+          email: sender.address,
+          name: sender.name,
         },
         to: recipients,
         subject,
@@ -145,28 +191,12 @@ export async function sendEmail({ to, subject, text, html, category }: SendEmail
     // Handle other providers using nodemailer
     const transport = getEmailTransporter();
 
-    // Auto-generate plain-text fallback if text is not provided to ensure high deliverability and avoid spam classification
-    const plainText =
-      text ||
-      html
-        .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-    // Strictly align RFC 5322 From address with authenticated SMTP_USER to avoid DMARC/SPF misalignment and junk delivery
-    const configuredSender = env.EMAIL_FROM.match(/<([^>]+)>/)?.[1] || env.EMAIL_FROM.trim();
-    const senderAddress = env.EMAIL_PROVIDER === 'smtp'
-      ? env.SMTP_USER?.trim() || configuredSender
-      : configuredSender;
-    const senderName = 'TeamFlow';
-
     const mailOptions: Record<string, any> = {
       from: {
-        name: senderName,
-        address: senderAddress,
+        name: sender.name,
+        address: sender.address,
       },
-      replyTo: senderAddress,
+      replyTo: sender.address,
       to,
       subject,
       text: plainText,
@@ -174,17 +204,13 @@ export async function sendEmail({ to, subject, text, html, category }: SendEmail
       headers: {
         'X-Priority': '3',
         'X-Mailer': 'TeamFlow App Mailer',
-        'List-Unsubscribe': `<mailto:${senderAddress}?subject=unsubscribe>`,
+        'List-Unsubscribe': `<mailto:${sender.address}?subject=unsubscribe>`,
       },
     };
 
-    if (category) {
-      mailOptions.category = category;
-    }
-
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timeoutHandle = setTimeout(() => reject(new Error('Email send timeout after 60 seconds')), 60000);
+      timeoutHandle = setTimeout(() => reject(new Error('Email send timeout after 30 seconds')), 30000);
     });
     let info: any;
     try {

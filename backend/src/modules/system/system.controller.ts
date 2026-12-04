@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { prisma } from '../../config/database';
 import { env } from '../../config/env';
-import { getEmailTransporter } from '../../config/email';
+import { getEmailTransporter, isSmtpRelayLogin, resolveEmailSender } from '../../config/email';
 import { ApiResponse } from '../../utils/api-response';
 import { BootstrapService } from './bootstrap.service';
 import { getMetricsSnapshot } from '../../utils/metrics';
@@ -48,14 +48,19 @@ export class SystemController {
   emailConfig = async (req: Request, res: Response): Promise<void> => {
     try {
       const transporter = getEmailTransporter();
+      const sender = resolveEmailSender();
 
       ApiResponse.success(res, 'Email configuration status', {
+        email_provider: env.EMAIL_PROVIDER,
         smtp_host: env.SMTP_HOST,
+        smtp_port: env.SMTP_PORT,
         smtp_user: env.SMTP_USER ? 'SET' : 'NOT SET',
         smtp_pass: env.SMTP_PASS ? 'SET' : 'NOT SET',
+        sender_email: env.SENDER_EMAIL || null,
         mailtrap_token: env.MAILTRAP_TOKEN ? 'SET' : 'NOT SET',
         email_from: env.EMAIL_FROM,
-        transporter_type: transporter ? 'configured' : 'not configured',
+        resolved_sender: `${sender.name} <${sender.address}>`,
+        transporter_type: env.EMAIL_PROVIDER === 'mailtrap' || transporter ? 'configured' : 'not configured',
         environment: env.NODE_ENV,
       });
     } catch (error: any) {
@@ -68,8 +73,15 @@ export class SystemController {
   testEmail = async (req: Request, res: Response): Promise<void> => {
     try {
       const { sendEmail } = await import('../../config/email');
+      const sender = resolveEmailSender();
+      const defaultRecipient =
+        sender.address !== 'noreply@teamflow.app'
+          ? sender.address
+          : (!isSmtpRelayLogin(env.SMTP_USER) && env.SMTP_USER) || 'yerosang463@gmail.com';
+      const targetEmail = req.body.to || defaultRecipient;
+
       const result = await sendEmail({
-        to: req.body.to || env.SMTP_USER || 'yerosang463@gmail.com',
+        to: targetEmail,
         subject: 'TeamFlow Email Test',
         text: 'This is a test email from TeamFlow.',
         html: `
@@ -85,7 +97,7 @@ export class SystemController {
       if (result.emailSent) {
         ApiResponse.success(res, 'Email sent successfully', {
           sent: true,
-          to: req.body.to || env.SMTP_USER || 'yerosang463@gmail.com',
+          to: targetEmail,
         });
       } else {
         ApiResponse.error(res, 'Email failed to send', 500, 'EMAIL_SEND_FAILED', {

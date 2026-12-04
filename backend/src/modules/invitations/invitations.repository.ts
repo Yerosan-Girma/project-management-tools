@@ -95,6 +95,9 @@ export class InvitationsRepository {
       expiresAt?: Date;
       status?: InvitationStatus;
       deliveryStatus?: InvitationDeliveryStatus;
+      emailError?: string | null;
+      retryCount?: number | { increment: number };
+      lastSentAt?: Date | null;
     }
   ) {
     return prisma.workspaceInvitation.update({

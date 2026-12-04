@@ -1,5 +1,5 @@
 import { prisma } from '../../config/database';
-import { sendEmail } from '../../config/email';
+import { isSmtpRelayLogin, resolveEmailSender, sendEmail } from '../../config/email';
 import { env } from '../../config/env';
 import { logger } from '../../utils/logger';
 import { PlatformRole } from '../../constants/roles';
@@ -32,7 +32,7 @@ export class ContactService {
       },
     });
 
-    // 2. Aggregate recipient admin emails (including system configured SMTP user for live deliverability)
+    // 2. Aggregate recipient admin emails (excluding SMTP relay logins such as @smtp-brevo.com)
     const adminEmails = new Set<string>();
     for (const admin of platformAdmins) {
       if (admin.email) {
@@ -40,7 +40,10 @@ export class ContactService {
       }
     }
 
-    if (env.SMTP_USER) {
+    const sender = resolveEmailSender();
+    if (sender.address && sender.address.toLowerCase() !== 'noreply@teamflow.app') {
+      adminEmails.add(sender.address.trim().toLowerCase());
+    } else if (env.SMTP_USER && !isSmtpRelayLogin(env.SMTP_USER)) {
       adminEmails.add(env.SMTP_USER.trim().toLowerCase());
     }
 

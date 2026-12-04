@@ -34,6 +34,11 @@ export function tuneDatabaseUrl(raw: string): string {
   }
 }
 
+const emptyToUndefined = (val?: string) => {
+  const trimmed = val?.trim();
+  return trimmed ? trimmed : undefined;
+};
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.string().transform((val) => parseInt(val, 10)).default('5000'),
@@ -50,14 +55,24 @@ const envSchema = z.object({
 
   REDIS_URL: z.string().optional(),
 
-  SMTP_HOST: z.string().default('smtp.gmail.com'),
-  SMTP_PORT: z.string().transform((val) => (val ? parseInt(val, 10) : 587)).default('587'),
-  SMTP_USER: z.string().optional(),
-  SMTP_PASS: z.string().optional().transform((val) => (val ? val.trim().replace(/\s+/g, '') : undefined)),
-  MAILTRAP_TOKEN: z.string().optional(),
-  RESEND_API_KEY: z.string().optional(),
-  EMAIL_PROVIDER: z.enum(['smtp', 'mailtrap', 'resend', 'console']).default('smtp'),
-  EMAIL_FROM: z.string().default('TeamFlow <noreply@teamflow.app>'),
+  SMTP_HOST: z.string().optional().transform((val) => val?.trim() || 'smtp.gmail.com'),
+  SMTP_PORT: z.preprocess(
+    (val) => (val === undefined || val === null || String(val).trim() === '' ? '587' : String(val).trim()),
+    z.string().transform((val) => parseInt(val, 10)).pipe(z.number().int().positive())
+  ),
+  SMTP_USER: z.string().optional().transform(emptyToUndefined),
+  SMTP_PASS: z.string().optional().transform((val) => {
+    const cleaned = val?.trim().replace(/\s+/g, '');
+    return cleaned ? cleaned : undefined;
+  }),
+  SENDER_EMAIL: z.string().optional().transform(emptyToUndefined),
+  MAILTRAP_TOKEN: z.string().optional().transform(emptyToUndefined),
+  RESEND_API_KEY: z.string().optional().transform(emptyToUndefined),
+  EMAIL_PROVIDER: z.preprocess(
+    (val) => (val === undefined || val === null || String(val).trim() === '' ? 'smtp' : String(val).trim().toLowerCase()),
+    z.enum(['smtp', 'mailtrap', 'resend', 'console'])
+  ),
+  EMAIL_FROM: z.string().optional().transform(emptyToUndefined),
 
   STORAGE_ENDPOINT: z.string().optional(),
   STORAGE_BUCKET: z.string().default('teamflow-attachments'),
@@ -87,8 +102,16 @@ const parseEnv = () => {
     console.error(result.error.format());
     process.exit(1);
   }
-  return result.data;
+  const data = result.data;
+  const resolvedEmailFrom =
+    data.EMAIL_FROM ||
+    (data.SENDER_EMAIL ? `TeamFlow <${data.SENDER_EMAIL}>` : 'TeamFlow <noreply@teamflow.app>');
+
+  return {
+    ...data,
+    EMAIL_FROM: resolvedEmailFrom,
+  };
 };
 
 export const env = parseEnv();
-export type Env = z.infer<typeof envSchema>;
+export type Env = ReturnType<typeof parseEnv>;
