@@ -40,6 +40,7 @@ export class InvitationsRepository {
 
   async findByToken(token: string) {
     return prisma.workspaceInvitation.findUnique({
+      relationLoadStrategy: 'join',
       where: { token },
       include: {
         workspace: true,
@@ -51,6 +52,7 @@ export class InvitationsRepository {
 
   async findById(id: string) {
     return prisma.workspaceInvitation.findUnique({
+      relationLoadStrategy: 'join',
       where: { id },
       include: {
         workspace: { select: { id: true, name: true } },
@@ -108,6 +110,7 @@ export class InvitationsRepository {
 
   async listWorkspaceInvitations(workspaceId: string) {
     return prisma.workspaceInvitation.findMany({
+      relationLoadStrategy: 'join',
       where: { workspaceId, projectId: null },
       include: {
         inviter: { select: { id: true, name: true, email: true } },
@@ -118,6 +121,7 @@ export class InvitationsRepository {
 
   async listProjectInvitations(projectId: string) {
     return prisma.workspaceInvitation.findMany({
+      relationLoadStrategy: 'join',
       where: { projectId, status: InvitationStatus.PENDING },
       include: {
         inviter: { select: { id: true, name: true, email: true } },

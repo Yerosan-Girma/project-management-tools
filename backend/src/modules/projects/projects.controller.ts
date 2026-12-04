@@ -20,7 +20,8 @@ export class ProjectsController {
       workspaceId,
       req.user!.id,
       status,
-      priority
+      priority,
+      req.workspaceContext?.role
     );
     ApiResponse.success(res, 'Projects retrieved successfully.', projects);
   };

@@ -26,10 +26,10 @@ const TeamPage = lazy(() => import('../features/team/pages/TeamPage'));
 const SettingsPage = lazy(() => import('../features/settings/pages/SettingsPage'));
 const NotificationsPage = lazy(() => import('../features/notifications/pages/NotificationsPage'));
 const AcceptInvitationPage = lazy(() => import('../features/invitations/pages/AcceptInvitationPage'));
+const AppLayout = lazy(() => import('../components/layout/AppLayout'));
+const MarketingLayout = lazy(() => import('../components/layout/MarketingLayout'));
 import { GuestRoute } from '../components/layout/GuestRoute';
 import { ProtectedRoute } from '../components/layout/ProtectedRoute';
-import { AppLayout } from '../components/layout/AppLayout';
-import { MarketingLayout } from '../components/layout/MarketingLayout';
 
 export const router = createBrowserRouter([
   {

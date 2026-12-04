@@ -112,24 +112,27 @@ export class UsersRepository {
   }
 
   async getPlatformStats() {
-    const [
-      totalUsers,
-      activeUsers,
-      suspendedUsers,
-      platformAdminsCount,
-      totalWorkspaces,
-      totalProjects,
-      totalTasks,
-      recentAuditLogs
-    ] = await Promise.all([
-      prisma.user.count({ where: { deletedAt: null } }),
-      prisma.user.count({ where: { deletedAt: null, status: UserStatus.ACTIVE } }),
-      prisma.user.count({ where: { deletedAt: null, status: UserStatus.SUSPENDED } }),
-      prisma.user.count({ where: { deletedAt: null, platformRole: PlatformRole.PLATFORM_ADMIN } }),
-      prisma.workspace.count({ where: { deletedAt: null } }),
-      prisma.project.count({ where: { deletedAt: null } }),
-      prisma.task.count({ where: { deletedAt: null } }),
+    const [countsRows, recentAuditLogs] = await Promise.all([
+      prisma.$queryRawUnsafe<Array<{
+        totalUsers: number;
+        activeUsers: number;
+        suspendedUsers: number;
+        platformAdminsCount: number;
+        totalWorkspaces: number;
+        totalProjects: number;
+        totalTasks: number;
+      }>>(`
+        SELECT
+          (SELECT COUNT(*)::int FROM users WHERE "deletedAt" IS NULL) AS "totalUsers",
+          (SELECT COUNT(*)::int FROM users WHERE "deletedAt" IS NULL AND status = 'ACTIVE') AS "activeUsers",
+          (SELECT COUNT(*)::int FROM users WHERE "deletedAt" IS NULL AND status = 'SUSPENDED') AS "suspendedUsers",
+          (SELECT COUNT(*)::int FROM users WHERE "deletedAt" IS NULL AND "platformRole" = 'PLATFORM_ADMIN') AS "platformAdminsCount",
+          (SELECT COUNT(*)::int FROM workspaces WHERE "deletedAt" IS NULL) AS "totalWorkspaces",
+          (SELECT COUNT(*)::int FROM projects WHERE "deletedAt" IS NULL) AS "totalProjects",
+          (SELECT COUNT(*)::int FROM tasks WHERE "deletedAt" IS NULL) AS "totalTasks"
+      `),
       prisma.activityLog.findMany({
+        relationLoadStrategy: 'join',
         orderBy: { createdAt: 'desc' },
         take: 12,
         include: {
@@ -138,14 +141,18 @@ export class UsersRepository {
       })
     ]);
 
+    const counts = countsRows[0] || {
+      totalUsers: 0,
+      activeUsers: 0,
+      suspendedUsers: 0,
+      platformAdminsCount: 0,
+      totalWorkspaces: 0,
+      totalProjects: 0,
+      totalTasks: 0
+    };
+
     return {
-      totalUsers,
-      activeUsers,
-      suspendedUsers,
-      platformAdminsCount,
-      totalWorkspaces,
-      totalProjects,
-      totalTasks,
+      ...counts,
       recentAuditLogs
     };
   }

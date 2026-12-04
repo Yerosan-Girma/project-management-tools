@@ -65,8 +65,25 @@ export class TasksRepository {
     });
   }
 
+  async findSummaryById(id: string) {
+    return prisma.task.findFirst({
+      relationLoadStrategy: 'join',
+      where: { id, deletedAt: null },
+      select: {
+        id: true,
+        projectId: true,
+        boardColumnId: true,
+        title: true,
+        project: {
+          select: { workspaceId: true, name: true }
+        }
+      }
+    });
+  }
+
   async findById(id: string) {
     return prisma.task.findFirst({
+      relationLoadStrategy: 'join',
       where: { id, deletedAt: null },
       include: {
         column: {
@@ -149,6 +166,7 @@ export class TasksRepository {
     const [total, items] = await Promise.all([
       prisma.task.count({ where }),
       prisma.task.findMany({
+        relationLoadStrategy: 'join',
         where,
         include: {
           column: true,
@@ -194,6 +212,7 @@ export class TasksRepository {
     }
 
     return prisma.task.findMany({
+      relationLoadStrategy: 'join',
       where: whereClause,
       include: {
         project: {
@@ -263,15 +282,11 @@ export class TasksRepository {
   }
 
   async addAssignees(taskId: string, userIds: string[], assignedById: string) {
-    return prisma.$transaction(
-      userIds.map((userId) =>
-        prisma.taskAssignee.upsert({
-          where: { taskId_userId: { taskId, userId } },
-          create: { taskId, userId, assignedById },
-          update: {}
-        })
-      )
-    );
+    if (userIds.length === 0) return { count: 0 };
+    return prisma.taskAssignee.createMany({
+      data: userIds.map((userId) => ({ taskId, userId, assignedById })),
+      skipDuplicates: true
+    });
   }
 
   async removeAssignee(taskId: string, userId: string) {

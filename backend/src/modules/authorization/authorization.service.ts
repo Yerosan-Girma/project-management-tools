@@ -69,15 +69,15 @@ export class AuthorizationService {
     workspaceId: string
   ) {
     return prisma.workspaceMember.findUnique({
+      relationLoadStrategy: 'join',
       where: {
         workspaceId_userId: { workspaceId, userId },
       },
-      include: {
+      select: {
+        role: true,
         workspace: {
           select: {
             id: true,
-            name: true,
-            ownerId: true,
             isArchived: true,
             deletedAt: true,
           },
@@ -121,17 +121,24 @@ export class AuthorizationService {
   // ==========================================================================
   async getProjectContext(userId: string, projectId: string) {
     const project = await prisma.project.findUnique({
+      relationLoadStrategy: 'join',
       where: { id: projectId },
-      include: {
+      select: {
+        id: true,
+        workspaceId: true,
+        deletedAt: true,
         workspace: {
-          include: {
+          select: {
+            deletedAt: true,
             members: {
               where: { userId },
+              select: { role: true },
             },
           },
         },
         members: {
           where: { userId },
+          select: { role: true },
         },
       },
     });
@@ -213,16 +220,32 @@ export class AuthorizationService {
     reason?: string;
   }> {
     const task = await prisma.task.findUnique({
+      relationLoadStrategy: 'join',
       where: { id: taskId },
-      include: {
+      select: {
+        id: true,
+        projectId: true,
+        boardColumnId: true,
+        title: true,
+        deletedAt: true,
         project: {
-          include: {
+          select: {
+            id: true,
+            name: true,
+            workspaceId: true,
+            deletedAt: true,
             workspace: {
-              include: {
-                members: { where: { userId } },
+              select: {
+                members: {
+                  where: { userId },
+                  select: { role: true },
+                },
               },
             },
-            members: { where: { userId } },
+            members: {
+              where: { userId },
+              select: { role: true },
+            },
           },
         },
         assignees: { select: { userId: true } },

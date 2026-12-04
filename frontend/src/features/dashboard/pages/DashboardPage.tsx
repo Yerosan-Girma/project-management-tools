@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, lazy, Suspense } from 'react';
 import { Link } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Building2,
   FolderGit2,
@@ -9,7 +10,6 @@ import {
   ArrowRight,
   Plus,
   Kanban,
-  Loader2,
   TrendingUp,
   Search,
   Filter,
@@ -27,17 +27,6 @@ import {
   ShieldCheck,
   ShieldAlert,
 } from 'lucide-react';
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  Cell,
-  PieChart,
-  Pie,
-} from 'recharts';
 import { toast } from 'sonner';
 import { useAuthStore } from '../../../stores/auth-store';
 import { useWorkspaceStore } from '../../../stores/workspace-store';
@@ -47,8 +36,7 @@ import { taskService } from '../../tasks/services/task.service';
 import { workspaceService } from '../../workspaces/services/workspace.service';
 import { activityService } from '../../activities/services/activity.service';
 import { boardService } from '../../boards/services/board.service';
-import { UserDashboardStats } from '../../../types/analytics.types';
-import { Project } from '../../../types/project.types';
+import { useAppBootstrap } from '../../system/hooks/use-bootstrap';
 import { Task } from '../../../types/task.types';
 import { WorkspaceMember } from '../../../types/workspace.types';
 import { ActivityLog } from '../../../types/activity.types';
@@ -57,29 +45,41 @@ import { Button } from '../../../components/ui/Button';
 import { Badge } from '../../../components/ui/Badge';
 import { Avatar } from '../../../components/ui/Avatar';
 import { Input } from '../../../components/ui/Input';
-import { TaskDetailModal } from '../../tasks/components/TaskDetailModal';
-import { CreateProjectModal } from '../../projects/components/CreateProjectModal';
-import { InviteMemberModal } from '../../workspaces/components/InviteMemberModal';
-import { QuickCreateTaskModal } from '../components/QuickCreateTaskModal';
-import { PlatformAdminConsole } from '../components/PlatformAdminConsole';
 import { PendingInvitationsBanner } from '../../invitations/components/PendingInvitationsBanner';
+import type { AnalyticsTab } from '../components/DashboardCharts';
+
+const DashboardCharts = lazy(() =>
+  import('../components/DashboardCharts').then((m) => ({ default: m.DashboardCharts }))
+);
+const TaskDetailModal = lazy(() =>
+  import('../../tasks/components/TaskDetailModal').then((m) => ({ default: m.TaskDetailModal }))
+);
+const CreateProjectModal = lazy(() =>
+  import('../../projects/components/CreateProjectModal').then((m) => ({
+    default: m.CreateProjectModal,
+  }))
+);
+const InviteMemberModal = lazy(() =>
+  import('../../workspaces/components/InviteMemberModal').then((m) => ({
+    default: m.InviteMemberModal,
+  }))
+);
+const QuickCreateTaskModal = lazy(() =>
+  import('../components/QuickCreateTaskModal').then((m) => ({ default: m.QuickCreateTaskModal }))
+);
+const PlatformAdminConsole = lazy(() =>
+  import('../components/PlatformAdminConsole').then((m) => ({ default: m.PlatformAdminConsole }))
+);
 
 type TaskFilterType = 'ALL' | 'PENDING' | 'DUE_SOON' | 'URGENT' | 'OVERDUE' | 'COMPLETED';
-type AnalyticsTab = 'VELOCITY' | 'STATUS' | 'PRIORITY';
 type ViewMode = 'PLATFORM_ADMIN' | 'MY_FOCUS' | 'TEAM_OVERVIEW';
 
 export const DashboardPage: React.FC = () => {
   const { user } = useAuthStore();
   const { currentWorkspace, workspaces, setCurrentWorkspace } = useWorkspaceStore();
-
-  // Data states
-  const [stats, setStats] = useState<UserDashboardStats | null>(null);
-  const [workspaceProjects, setWorkspaceProjects] = useState<Project[]>([]);
-  const [assignedTasks, setAssignedTasks] = useState<Task[]>([]);
-  const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMember[]>([]);
-  const [recentActivities, setRecentActivities] = useState<ActivityLog[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const queryClient = useQueryClient();
+  const { isBootstrapping } = useAppBootstrap();
+  const [manualRefreshing, setManualRefreshing] = useState(false);
 
   const isPlatformAdmin = user?.platformRole === 'PLATFORM_ADMIN';
 
@@ -101,6 +101,70 @@ export const DashboardPage: React.FC = () => {
   const [isCreateTaskOpen, setIsCreateTaskOpen] = useState(false);
   const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false);
   const [isInviteMemberOpen, setIsInviteMemberOpen] = useState(false);
+
+  const activeWsId = currentWorkspace?.id;
+  const workspaceKey = activeWsId ?? 'none';
+  const canFetchCore = Boolean(user?.id && !isBootstrapping);
+  const canFetchWorkspacePanels = Boolean(activeWsId && !isBootstrapping);
+
+  const statsQuery = useQuery({
+    queryKey: ['dashboard-stats', workspaceKey],
+    queryFn: () => analyticsService.getDashboardStats(activeWsId),
+    enabled: canFetchCore,
+    staleTime: 1000 * 30,
+    placeholderData: (prev) => prev,
+  });
+
+  const tasksQuery = useQuery({
+    queryKey: ['my-tasks', workspaceKey],
+    queryFn: async () => {
+      const res = await taskService.getMyTasks({ workspaceId: activeWsId });
+      return Array.isArray(res) ? res : (res as any)?.items || [];
+    },
+    enabled: canFetchCore,
+    staleTime: 1000 * 30,
+    placeholderData: (prev) => prev,
+  });
+
+  const projectsQuery = useQuery({
+    queryKey: ['workspace-projects', activeWsId],
+    queryFn: () => projectService.getWorkspaceProjects(activeWsId!),
+    enabled: canFetchWorkspacePanels,
+    staleTime: 1000 * 30,
+  });
+
+  const membersQuery = useQuery({
+    queryKey: ['workspace-members', activeWsId, 12],
+    queryFn: () => workspaceService.getMembers(activeWsId!, { limit: 12 }),
+    enabled: canFetchWorkspacePanels,
+    staleTime: 1000 * 30,
+  });
+
+  const activitiesQuery = useQuery({
+    queryKey: ['workspace-activities', activeWsId, 8],
+    queryFn: () => activityService.getWorkspaceActivities(activeWsId!, { limit: 8 }),
+    enabled: canFetchWorkspacePanels,
+    staleTime: 1000 * 30,
+  });
+
+  const stats = statsQuery.data ?? null;
+  const assignedTasks: Task[] = tasksQuery.data ?? [];
+  const workspaceProjects = projectsQuery.data ?? [];
+  const workspaceMembers: WorkspaceMember[] = useMemo(() => {
+    const raw = membersQuery.data as any;
+    if (!raw) return [];
+    return Array.isArray(raw.items) ? raw.items : Array.isArray(raw) ? raw : [];
+  }, [membersQuery.data]);
+  const recentActivities: ActivityLog[] = useMemo(() => {
+    const raw = activitiesQuery.data as any;
+    if (!raw) return [];
+    return Array.isArray(raw.items) ? raw.items : Array.isArray(raw) ? raw : [];
+  }, [activitiesQuery.data]);
+
+  const isLoading = (isBootstrapping || statsQuery.isLoading) && !stats;
+  const isRefreshing =
+    manualRefreshing ||
+    (Boolean(stats) && (statsQuery.isFetching || tasksQuery.isFetching));
 
   // Time-aware greeting
   const greeting = useMemo(() => {
@@ -129,56 +193,27 @@ export const DashboardPage: React.FC = () => {
     return member?.role === 'ADMIN' || Boolean(stats?.isWorkspaceAdminOrOwner);
   }, [user, currentWorkspace, workspaceMembers, stats?.isWorkspaceAdminOrOwner]);
 
-  // Load dashboard data and ignore stale responses after workspace changes/unmounts.
-  const loadDashboardData = useCallback(async (showRefreshingState = false) => {
-    if (showRefreshingState) setIsRefreshing(true);
-    else setIsLoading(true);
-
-    const activeWsId = currentWorkspace?.id;
-    const isCurrentWorkspace = () => useWorkspaceStore.getState().currentWorkspace?.id === activeWsId;
-    try {
-      // Core content is parallelized. Secondary workspace panels load independently so their
-      // slower responses do not hold the useful dashboard metrics and assigned tasks hostage.
-      const [statsData, tasksRes] = await Promise.all([
-        analyticsService.getDashboardStats(activeWsId),
-        taskService.getMyTasks({ workspaceId: activeWsId })
-      ]);
-      if (!isCurrentWorkspace()) return;
-
-      setStats(statsData);
-      const parsedTasks: Task[] = Array.isArray(tasksRes)
-        ? tasksRes
-        : (tasksRes as any)?.items || [];
-      setAssignedTasks(parsedTasks);
-      setIsLoading(false);
-
-      if (!activeWsId) return;
-      const secondaryData = Promise.all([
-        projectService.getWorkspaceProjects(activeWsId).catch(() => []),
-        workspaceService.getMembers(activeWsId, { limit: 12 }).catch(() => null),
-        activityService.getWorkspaceActivities(activeWsId, { limit: 8 }).catch(() => null)
-      ]);
-      void secondaryData.then(([projData, membersData, activitiesData]) => {
-        if (!isCurrentWorkspace()) return;
-        setWorkspaceProjects(projData);
-        if (membersData && membersData.items) setWorkspaceMembers(membersData.items);
-        else if (Array.isArray(membersData)) setWorkspaceMembers(membersData);
-        if (activitiesData && activitiesData.items) setRecentActivities(activitiesData.items);
-        else if (Array.isArray(activitiesData)) setRecentActivities(activitiesData);
-      });
-    } catch (err) {
-      if (isCurrentWorkspace()) console.error('Failed to load dashboard data:', err);
-    } finally {
-      if (isCurrentWorkspace()) {
-        setIsLoading(false);
-        setIsRefreshing(false);
+  const loadDashboardData = useCallback(
+    async (showRefreshingState = false) => {
+      if (showRefreshingState) setManualRefreshing(true);
+      try {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['dashboard-stats', workspaceKey] }),
+          queryClient.invalidateQueries({ queryKey: ['my-tasks', workspaceKey] }),
+          ...(activeWsId
+            ? [
+                queryClient.invalidateQueries({ queryKey: ['workspace-projects', activeWsId] }),
+                queryClient.invalidateQueries({ queryKey: ['workspace-members', activeWsId] }),
+                queryClient.invalidateQueries({ queryKey: ['workspace-activities', activeWsId] }),
+              ]
+            : []),
+        ]);
+      } finally {
+        setManualRefreshing(false);
       }
-    }
-  }, [currentWorkspace?.id]);
-
-  useEffect(() => {
-    loadDashboardData();
-  }, [loadDashboardData]);
+    },
+    [queryClient, workspaceKey, activeWsId]
+  );
 
   // Quick toggle task completion directly from dashboard
   const handleToggleTaskCompleted = async (task: Task, e: React.MouseEvent) => {
@@ -186,8 +221,12 @@ export const DashboardPage: React.FC = () => {
     try {
       const isCurrentlyCompleted = Boolean(task.column?.isCompletedColumn || task.completedAt);
 
-      // Find columns for this project to get target column
-      const boards = await boardService.getProjectBoards(task.projectId);
+      // Find columns for this project (cached cleanly via queryClient)
+      const boards = await queryClient.fetchQuery({
+        queryKey: ['project-boards', task.projectId],
+        queryFn: () => boardService.getProjectBoards(task.projectId),
+        staleTime: 1000 * 60 * 5,
+      });
       if (!boards.length || !boards[0].columns || !boards[0].columns.length) {
         toast.info('Cannot change column state for this project.');
         return;
@@ -206,8 +245,8 @@ export const DashboardPage: React.FC = () => {
         targetColumnId = todoCol.id;
       }
 
-      // Optimistic update in UI
-      setAssignedTasks((prev) =>
+      // Optimistic update in cache
+      queryClient.setQueryData<Task[]>(['my-tasks', workspaceKey], (prev = []) =>
         prev.map((t) =>
           t.id === task.id
             ? ({
@@ -232,13 +271,13 @@ export const DashboardPage: React.FC = () => {
           : `Task reopened: "${task.title}"`
       );
 
-      // Refresh stats quietly
-      analyticsService.getDashboardStats(currentWorkspace?.id).then((freshStats) => {
-        setStats(freshStats);
-      });
-    } catch (err) {
+      // Granular invalidation of stats and task queries
+      queryClient.invalidateQueries({ queryKey: ['dashboard-stats', workspaceKey] });
+      queryClient.invalidateQueries({ queryKey: ['my-tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['project-tasks', task.projectId] });
+    } catch {
       toast.error('Failed to update task status.');
-      loadDashboardData();
+      queryClient.invalidateQueries({ queryKey: ['my-tasks', workspaceKey] });
     }
   };
 
@@ -352,19 +391,20 @@ export const DashboardPage: React.FC = () => {
     ];
   }, [stats?.priorityDistribution]);
 
-  // Initial loader
+  // Initial progressive skeleton loader (prevents CLS & layout jumps)
   if (isLoading && !stats) {
     return (
-      <div className="py-24 flex flex-col items-center justify-center text-slate-500 dark:text-slate-400">
-        <div className="p-4 rounded-2xl bg-primary-50 dark:bg-primary-950/60 mb-3 animate-pulse">
-          <Loader2 className="w-8 h-8 animate-spin text-primary-600 dark:text-primary-400" />
+      <div className="max-w-7xl mx-auto space-y-6 pb-10 animate-pulse" aria-label="Loading dashboard">
+        <div className="h-44 rounded-3xl bg-slate-200 dark:bg-slate-800/80" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {Array.from({ length: 4 }).map((_, idx) => (
+            <div key={idx} className="h-28 rounded-2xl bg-slate-200 dark:bg-slate-800/70" />
+          ))}
         </div>
-        <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-          Personalizing your workspace dashboard...
-        </p>
-        <span className="text-xs text-slate-400 mt-1">
-          Loading assigned deliverables & real-time metrics
-        </span>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 h-80 rounded-2xl bg-slate-200 dark:bg-slate-800/70" />
+          <div className="h-80 rounded-2xl bg-slate-200 dark:bg-slate-800/70" />
+        </div>
       </div>
     );
   }
@@ -372,7 +412,7 @@ export const DashboardPage: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto space-y-7 pb-10">
       {/* Pending Invitations Banner */}
-      <PendingInvitationsBanner onProcessed={loadDashboardData} />
+      <PendingInvitationsBanner onProcessed={() => loadDashboardData(false)} />
 
       {/* 0. PLATFORM SUPERADMIN CONTROL SWITCHER */}
       {isPlatformAdmin && (
@@ -431,7 +471,13 @@ export const DashboardPage: React.FC = () => {
       )}
 
       {viewMode === 'PLATFORM_ADMIN' ? (
-        <PlatformAdminConsole />
+        <Suspense
+          fallback={
+            <div className="h-96 rounded-2xl bg-slate-100 dark:bg-slate-800/60 animate-pulse" />
+          }
+        >
+          <PlatformAdminConsole />
+        </Suspense>
       ) : (
         <>
           {/* 1. TOP INTERACTIVE HERO & WELCOME BANNER */}
@@ -798,104 +844,18 @@ export const DashboardPage: React.FC = () => {
           </CardHeader>
 
           <CardContent className="pt-4">
-            {analyticsTab === 'VELOCITY' && (
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={velocityChartData} margin={{ top: 15, right: 10, left: -20, bottom: 0 }}>
-                    <XAxis
-                      dataKey="name"
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      axisLine={{ stroke: '#e2e8f0' }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      allowDecimals={false}
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length) {
-                          const data = payload[0].payload;
-                          return (
-                            <div className="bg-slate-900 text-white px-3 py-2 rounded-xl text-xs shadow-xl border border-slate-700">
-                              <p className="font-semibold">{data.name}</p>
-                              <p className="text-primary-300 mt-0.5">{data.count} tasks</p>
-                            </div>
-                          );
-                        }
-                        return null;
-                      }}
-                    />
-                    <Bar dataKey="count" radius={[8, 8, 0, 0]} maxBarSize={48}>
-                      {velocityChartData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={entry.color} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-
-            {analyticsTab === 'STATUS' && (
-              <div className="h-64 w-full flex flex-col sm:flex-row items-center justify-around">
-                <div className="h-56 w-56">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={statusPieData}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={50}
-                        outerRadius={75}
-                        paddingAngle={4}
-                      >
-                        {statusPieData.map((entry, index) => (
-                          <Cell key={`pie-cell-${index}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                      <Tooltip />
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
-                <div className="space-y-2.5 text-xs">
-                  {statusPieData.map((item, idx) => (
-                    <div key={idx} className="flex items-center gap-2">
-                      <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
-                      <span className="font-medium text-slate-700 dark:text-slate-300">{item.name}:</span>
-                      <span className="font-bold text-slate-900 dark:text-white">{item.value} tasks</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {analyticsTab === 'PRIORITY' && (
-              <div className="h-64 w-full flex flex-col justify-center space-y-4 px-2 sm:px-6">
-                {priorityData.map((p) => (
-                  <div key={p.level} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                        <span className={`w-2.5 h-2.5 rounded-full ${p.color}`} />
-                        {p.label}
-                      </span>
-                      <span className="text-slate-500 font-mono">
-                        {p.count} tasks ({p.percent}%)
-                      </span>
-                    </div>
-                    <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all duration-500 ${p.color}`}
-                        style={{ width: `${Math.max(p.percent, p.count > 0 ? 4 : 0)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            <Suspense
+              fallback={
+                <div className="h-64 w-full rounded-xl bg-slate-100 dark:bg-slate-800/60 animate-pulse" />
+              }
+            >
+              <DashboardCharts
+                analyticsTab={analyticsTab}
+                velocityChartData={velocityChartData}
+                statusPieData={statusPieData}
+                priorityData={priorityData}
+              />
+            </Suspense>
           </CardContent>
         </Card>
 
@@ -1356,44 +1316,78 @@ export const DashboardPage: React.FC = () => {
       </>
       )}
 
-      {/* 7. MODALS */}
-      {/* Task Detail Modal */}
-      <TaskDetailModal
-        taskId={selectedTaskId}
-        isOpen={isTaskModalOpen}
-        onClose={() => {
-          setIsTaskModalOpen(false);
-          setSelectedTaskId(null);
-        }}
-        onTaskUpdated={() => loadDashboardData(false)}
-        onTaskDeleted={() => loadDashboardData(false)}
-      />
+      {/* 7. MODALS (lazy-loaded on demand with granular invalidations) */}
+      <Suspense fallback={null}>
+        {isTaskModalOpen && (
+          <TaskDetailModal
+            taskId={selectedTaskId}
+            isOpen={isTaskModalOpen}
+            onClose={() => {
+              setIsTaskModalOpen(false);
+              setSelectedTaskId(null);
+            }}
+            onTaskUpdated={() => {
+              queryClient.invalidateQueries({ queryKey: ['my-tasks'] });
+              queryClient.invalidateQueries({ queryKey: ['dashboard-stats', workspaceKey] });
+              if (activeWsId) {
+                queryClient.invalidateQueries({ queryKey: ['workspace-activities', activeWsId] });
+              }
+            }}
+            onTaskDeleted={() => {
+              queryClient.invalidateQueries({ queryKey: ['my-tasks'] });
+              queryClient.invalidateQueries({ queryKey: ['dashboard-stats', workspaceKey] });
+              if (activeWsId) {
+                queryClient.invalidateQueries({ queryKey: ['workspace-activities', activeWsId] });
+              }
+            }}
+          />
+        )}
 
-      {/* Quick Create Task Modal */}
-      <QuickCreateTaskModal
-        isOpen={isCreateTaskOpen}
-        onClose={() => setIsCreateTaskOpen(false)}
-        projects={workspaceProjects}
-        onCreated={() => loadDashboardData(false)}
-        currentUserId={user?.id}
-      />
+        {isCreateTaskOpen && (
+          <QuickCreateTaskModal
+            isOpen={isCreateTaskOpen}
+            onClose={() => setIsCreateTaskOpen(false)}
+            projects={workspaceProjects}
+            onCreated={() => {
+              queryClient.invalidateQueries({ queryKey: ['my-tasks'] });
+              queryClient.invalidateQueries({ queryKey: ['dashboard-stats', workspaceKey] });
+              if (activeWsId) {
+                queryClient.invalidateQueries({ queryKey: ['workspace-projects', activeWsId] });
+                queryClient.invalidateQueries({ queryKey: ['workspace-activities', activeWsId] });
+              }
+            }}
+            currentUserId={user?.id}
+          />
+        )}
 
-      {/* Create Project Modal */}
-      <CreateProjectModal
-        isOpen={isCreateProjectOpen}
-        onClose={() => setIsCreateProjectOpen(false)}
-        onCreated={() => loadDashboardData(false)}
-      />
+        {isCreateProjectOpen && (
+          <CreateProjectModal
+            isOpen={isCreateProjectOpen}
+            onClose={() => setIsCreateProjectOpen(false)}
+            onCreated={() => {
+              queryClient.invalidateQueries({ queryKey: ['dashboard-stats', workspaceKey] });
+              if (activeWsId) {
+                queryClient.invalidateQueries({ queryKey: ['workspace-projects', activeWsId] });
+                queryClient.invalidateQueries({ queryKey: ['workspace-activities', activeWsId] });
+              }
+            }}
+          />
+        )}
 
-      {/* Invite Member Modal */}
-      {currentWorkspace && (
-        <InviteMemberModal
-          isOpen={isInviteMemberOpen}
-          onClose={() => setIsInviteMemberOpen(false)}
-          workspaceId={currentWorkspace.id}
-          onInvited={() => loadDashboardData(false)}
-        />
-      )}
+        {currentWorkspace && isInviteMemberOpen && (
+          <InviteMemberModal
+            isOpen={isInviteMemberOpen}
+            onClose={() => setIsInviteMemberOpen(false)}
+            workspaceId={currentWorkspace.id}
+            onInvited={() => {
+              if (activeWsId) {
+                queryClient.invalidateQueries({ queryKey: ['workspace-members', activeWsId] });
+                queryClient.invalidateQueries({ queryKey: ['workspace-activities', activeWsId] });
+              }
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

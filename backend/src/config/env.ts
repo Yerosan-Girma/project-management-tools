@@ -10,13 +10,37 @@ if (!process.env.NODE_ENV) {
   dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 }
 
+export function tuneDatabaseUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    const isNeonPooler = url.hostname.includes('neon.tech') && url.hostname.includes('-pooler');
+    // Neon's PgBouncer supports protocol-level prepared statements; forcing pgbouncer=true
+    // causes Prisma to wrap every statement in BEGIN / DEALLOCATE ALL / COMMIT, tripling round trips.
+    if (isNeonPooler && url.searchParams.get('pgbouncer') === 'true') {
+      url.searchParams.delete('pgbouncer');
+    }
+    if (!url.searchParams.has('connection_limit')) {
+      url.searchParams.set('connection_limit', '8');
+    }
+    if (!url.searchParams.has('pool_timeout')) {
+      url.searchParams.set('pool_timeout', '20');
+    }
+    if (!url.searchParams.has('connect_timeout')) {
+      url.searchParams.set('connect_timeout', '15');
+    }
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.string().transform((val) => parseInt(val, 10)).default('5000'),
   APP_URL: z.string().default('https://project-management-tools-tee6.onrender.com').transform((val) => val.replace(/\/+$/, '')),
   FRONTEND_URL: z.string().default('https://project-management-tool-peach-xi.vercel.app').transform((val) => val.replace(/\/+$/, '')),
 
-  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required').transform(tuneDatabaseUrl),
   DIRECT_URL: z.string().optional(),
 
   JWT_ACCESS_SECRET: z.string().min(16, 'JWT_ACCESS_SECRET must be at least 16 characters'),

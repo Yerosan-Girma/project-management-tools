@@ -1,5 +1,6 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Mail,
   CheckCircle2,
@@ -12,6 +13,7 @@ import { toast } from 'sonner';
 import { workspaceService } from '../../workspaces/services/workspace.service';
 import { WorkspaceInvitation } from '../../../types/workspace.types';
 import { useWorkspaceStore } from '../../../stores/workspace-store';
+import { useAppBootstrap } from '../../system/hooks/use-bootstrap';
 import { Button } from '../../../components/ui/Button';
 import { Badge } from '../../../components/ui/Badge';
 
@@ -33,23 +35,18 @@ export const PendingInvitationsBanner: React.FC<PendingInvitationsBannerProps> =
   onProcessed,
   className = '',
 }) => {
-  const [invitations, setInvitations] = useState<WorkspaceInvitation[]>([]);
   const [processingToken, setProcessingToken] = useState<string | null>(null);
   const { setWorkspaces, setCurrentWorkspace } = useWorkspaceStore();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { isBootstrapping } = useAppBootstrap();
 
-  const loadPendingInvitations = useCallback(async () => {
-    try {
-      const list = await workspaceService.getMyPendingInvitations();
-      setInvitations(list || []);
-    } catch {
-      // Handled silently
-    }
-  }, []);
-
-  useEffect(() => {
-    loadPendingInvitations();
-  }, [loadPendingInvitations]);
+  const { data: invitations = [] } = useQuery({
+    queryKey: ['pending-invitations'],
+    queryFn: () => workspaceService.getMyPendingInvitations(),
+    enabled: !isBootstrapping,
+    staleTime: 1000 * 60,
+  });
 
   const handleAccept = async (invitation: WorkspaceInvitation) => {
     try {
@@ -66,7 +63,13 @@ export const PendingInvitationsBanner: React.FC<PendingInvitationsBannerProps> =
       );
 
       // Refresh workspaces in store
-      const updatedWorkspaces = await workspaceService.getWorkspaces().catch(() => []);
+      const updatedWorkspaces = await queryClient
+        .fetchQuery({
+          queryKey: ['workspaces'],
+          queryFn: () => workspaceService.getWorkspaces(),
+          staleTime: 0,
+        })
+        .catch(() => []);
       if (updatedWorkspaces.length > 0) {
         setWorkspaces(updatedWorkspaces);
         // Switch to the target workspace if different
@@ -76,8 +79,10 @@ export const PendingInvitationsBanner: React.FC<PendingInvitationsBannerProps> =
         }
       }
 
-      // Remove from list
-      setInvitations((prev) => prev.filter((i) => i.id !== invitation.id));
+      // Remove from cache
+      queryClient.setQueryData<WorkspaceInvitation[]>(['pending-invitations'], (prev = []) =>
+        prev.filter((i) => i.id !== invitation.id)
+      );
 
       if (onProcessed) {
         onProcessed();
@@ -101,7 +106,9 @@ export const PendingInvitationsBanner: React.FC<PendingInvitationsBannerProps> =
       setProcessingToken(invitation.token);
       await workspaceService.rejectInvitation(invitation.token);
       toast.info('Invitation declined');
-      setInvitations((prev) => prev.filter((i) => i.id !== invitation.id));
+      queryClient.setQueryData<WorkspaceInvitation[]>(['pending-invitations'], (prev = []) =>
+        prev.filter((i) => i.id !== invitation.id)
+      );
       if (onProcessed) {
         onProcessed();
       }

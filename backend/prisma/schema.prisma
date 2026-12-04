@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["relationJoins"]
 }
 
 datasource db {
@@ -114,7 +115,6 @@ model User {
   activities             ActivityLog[]            @relation("ActorActivities")
   uploadedAttachments    Attachment[]             @relation("AttachmentUploader")
 
-  @@index([email])
   @@index([status])
   @@index([deletedAt])
   @@map("users")
@@ -134,9 +134,8 @@ model RefreshToken {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
+  @@index([userId, isRevoked, expiresAt])
   @@index([family])
-  @@index([tokenHash])
   @@map("refresh_tokens")
 }
 
@@ -151,7 +150,6 @@ model PasswordResetToken {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
-  @@index([tokenHash])
   @@map("password_reset_tokens")
 }
 
@@ -166,7 +164,6 @@ model EmailVerificationToken {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
-  @@index([tokenHash])
   @@map("email_verification_tokens")
 }
 
@@ -194,8 +191,8 @@ model Workspace {
   activities  ActivityLog[]
 
   @@index([ownerId])
-  @@index([slug])
   @@index([isArchived])
+  @@index([deletedAt, createdAt(sort: Desc)])
   @@map("workspaces")
 }
 
@@ -211,7 +208,7 @@ model WorkspaceMember {
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([workspaceId, userId])
-  @@index([workspaceId])
+  @@index([workspaceId, joinedAt])
   @@index([userId])
   @@index([role])
   @@index([userId, role])
@@ -243,11 +240,10 @@ model WorkspaceInvitation {
   @@index([workspaceId])
   @@index([projectId])
   @@index([email])
-  @@index([token])
   @@index([status])
   @@index([deliveryStatus])
   @@index([workspaceId, status])
-  @@index([email, status])
+  @@index([email, status, expiresAt])
   @@index([projectId, status])
   @@map("workspace_invitations")
 }
@@ -301,7 +297,6 @@ model ProjectMember {
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([projectId, userId])
-  @@index([projectId])
   @@index([userId])
   @@index([role])
   @@map("project_members")
@@ -321,7 +316,7 @@ model Board {
   project Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
   columns BoardColumn[]
 
-  @@index([projectId])
+  @@index([projectId, isArchived, position])
   @@index([isDefault])
   @@map("boards")
 }
@@ -340,7 +335,7 @@ model BoardColumn {
   board Board  @relation(fields: [boardId], references: [id], onDelete: Cascade)
   tasks Task[]
 
-  @@index([boardId])
+  @@index([boardId, position])
   @@index([position])
   @@map("board_columns")
 }
@@ -376,16 +371,9 @@ model Task {
   dependencies TaskDependency[] @relation("TaskRequires")
   dependentOn  TaskDependency[] @relation("TaskDependedBy")
 
-  @@index([projectId])
-  @@index([boardColumnId])
-  @@index([priority])
-  @@index([position])
-  @@index([dueDate])
-  @@index([completedAt])
-  @@index([isArchived])
-  @@index([deletedAt])
   @@index([projectId, deletedAt, isArchived, position])
   @@index([boardColumnId, deletedAt, isArchived, position])
+  @@index([deletedAt, isArchived, completedAt, dueDate])
   @@map("tasks")
 }
 
@@ -401,7 +389,6 @@ model TaskAssignee {
   assignedBy User @relation("TaskAssignedBy", fields: [assignedById], references: [id], onDelete: Restrict)
 
   @@unique([taskId, userId])
-  @@index([taskId])
   @@index([userId])
   @@map("task_assignees")
 }
@@ -432,7 +419,6 @@ model TaskLabel {
   label Label @relation(fields: [labelId], references: [id], onDelete: Cascade)
 
   @@unique([taskId, labelId])
-  @@index([taskId])
   @@index([labelId])
   @@map("task_labels")
 }
@@ -457,7 +443,7 @@ model Comment {
   parent  Comment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
   replies Comment[] @relation("CommentReplies")
 
-  @@index([taskId])
+  @@index([taskId, deletedAt, createdAt])
   @@index([authorId])
   @@index([parentId])
   @@map("comments")
@@ -543,7 +529,6 @@ model TaskDependency {
   dependsOnTask   Task @relation("TaskDependedBy", fields: [dependsOnTaskId], references: [id], onDelete: Cascade)
 
   @@unique([taskId, dependsOnTaskId])
-  @@index([taskId])
   @@index([dependsOnTaskId])
   @@map("task_dependencies")
 }

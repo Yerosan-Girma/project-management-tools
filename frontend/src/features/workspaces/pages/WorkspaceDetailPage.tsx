@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Users,
   Settings,
@@ -36,11 +37,8 @@ export const WorkspaceDetailPage: React.FC = () => {
   const { user } = useAuthStore();
   const { updateWorkspaceInStore } = useWorkspaceStore();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
-  const [workspace, setWorkspace] = useState<Workspace | null>(null);
-  const [members, setMembers] = useState<WorkspaceMember[]>([]);
-  const [invitations, setInvitations] = useState<WorkspaceInvitation[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'members' | 'invitations' | 'settings'>('members');
 
   // Modals state
@@ -55,30 +53,45 @@ export const WorkspaceDetailPage: React.FC = () => {
   const [description, setDescription] = useState('');
   const [isSavingSettings, setIsSavingSettings] = useState(false);
 
-  const loadData = useCallback(async () => {
-    if (!workspaceId) return;
-    try {
-      setIsLoading(true);
-      const [wsData, membersData, invitesData] = await Promise.all([
-        workspaceService.getWorkspace(workspaceId),
-        workspaceService.getMembers(workspaceId),
-        workspaceService.getInvitations(workspaceId),
-      ]);
-      setWorkspace(wsData);
-      setName(wsData.name);
-      setDescription(wsData.description || '');
-      setMembers(membersData.items || []);
-      setInvitations(invitesData || []);
-    } catch {
-      toast.error('Failed to load workspace details');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [workspaceId]);
+  const workspaceQuery = useQuery({
+    queryKey: ['workspace', workspaceId],
+    queryFn: () => workspaceService.getWorkspace(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 1000 * 60,
+  });
+
+  const membersQuery = useQuery({
+    queryKey: ['workspace-members', workspaceId],
+    queryFn: () => workspaceService.getMembers(workspaceId!),
+    enabled: Boolean(workspaceId),
+    staleTime: 1000 * 60,
+  });
+
+  const invitationsQuery = useQuery({
+    queryKey: ['workspace-invitations', workspaceId],
+    queryFn: () => workspaceService.getInvitations(workspaceId!),
+    enabled: Boolean(workspaceId && activeTab === 'invitations'),
+    staleTime: 1000 * 30,
+  });
+
+  const workspace = workspaceQuery.data ?? null;
+  const members = membersQuery.data?.items ?? [];
+  const invitations = invitationsQuery.data ?? [];
+  const isLoading = workspaceQuery.isLoading || (!membersQuery.data && membersQuery.isLoading);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    if (workspace) {
+      setName(workspace.name);
+      setDescription(workspace.description || '');
+    }
+  }, [workspace]);
+
+  const loadData = useCallback(() => {
+    if (!workspaceId) return;
+    queryClient.invalidateQueries({ queryKey: ['workspace', workspaceId] });
+    queryClient.invalidateQueries({ queryKey: ['workspace-members', workspaceId] });
+    queryClient.invalidateQueries({ queryKey: ['workspace-invitations', workspaceId] });
+  }, [queryClient, workspaceId]);
 
   if (isLoading || !workspace) {
     return (
@@ -97,8 +110,17 @@ export const WorkspaceDetailPage: React.FC = () => {
   const handleUpdateRole = async (memberUserId: string, newRole: WorkspaceRole) => {
     try {
       await workspaceService.updateMemberRole(workspace.id, memberUserId, newRole);
-      setMembers((prev) =>
-        prev.map((m) => (m.userId === memberUserId ? { ...m, role: newRole } : m))
+      queryClient.setQueryData<{ items: WorkspaceMember[]; total: number }>(
+        ['workspace-members', workspaceId],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((m) =>
+                  m.userId === memberUserId ? { ...m, role: newRole } : m
+                ),
+              }
+            : prev
       );
       toast.success('Member role updated');
     } catch {
@@ -110,7 +132,13 @@ export const WorkspaceDetailPage: React.FC = () => {
     if (!confirm('Are you sure you want to remove this member from the workspace?')) return;
     try {
       await workspaceService.removeMember(workspace.id, memberUserId);
-      setMembers((prev) => prev.filter((m) => m.userId !== memberUserId));
+      queryClient.setQueryData<{ items: WorkspaceMember[]; total: number }>(
+        ['workspace-members', workspaceId],
+        (prev) =>
+          prev
+            ? { ...prev, items: prev.items.filter((m) => m.userId !== memberUserId) }
+            : prev
+      );
       toast.success('Member removed');
     } catch {
       toast.error('Failed to remove member');
@@ -120,7 +148,10 @@ export const WorkspaceDetailPage: React.FC = () => {
   const handleCancelInvite = async (invitationId: string) => {
     try {
       await workspaceService.cancelInvitation(workspace.id, invitationId);
-      setInvitations((prev) => prev.filter((i) => i.id !== invitationId));
+      queryClient.setQueryData<WorkspaceInvitation[]>(
+        ['workspace-invitations', workspaceId],
+        (prev = []) => prev.filter((i) => i.id !== invitationId)
+      );
       toast.success('Invitation cancelled');
     } catch {
       toast.error('Failed to cancel invitation');
@@ -142,8 +173,9 @@ export const WorkspaceDetailPage: React.FC = () => {
           description: 'The email could not be sent. Copy and share the refreshed invitation link.',
         });
       }
-      setInvitations((prev) =>
-        prev.map((i) => (i.id === invitationId ? updated : i))
+      queryClient.setQueryData<WorkspaceInvitation[]>(
+        ['workspace-invitations', workspaceId],
+        (prev = []) => prev.map((i) => (i.id === invitationId ? updated : i))
       );
     } catch (err: unknown) {
       const msg =
@@ -163,7 +195,9 @@ export const WorkspaceDetailPage: React.FC = () => {
         name,
         description: description || undefined,
       });
-      setWorkspace(updated);
+      queryClient.setQueryData<Workspace>(['workspace', workspaceId], (prev) =>
+        prev ? { ...prev, ...updated } : updated
+      );
       updateWorkspaceInStore(updated);
       toast.success('Workspace settings updated');
     } catch {
@@ -177,7 +211,9 @@ export const WorkspaceDetailPage: React.FC = () => {
     if (!transferUserId) return;
     try {
       const updated = await workspaceService.transferOwnership(workspace.id, transferUserId);
-      setWorkspace(updated);
+      queryClient.setQueryData<Workspace>(['workspace', workspaceId], (prev) =>
+        prev ? { ...prev, ...updated } : updated
+      );
       setIsTransferModalOpen(false);
       setTransferUserId(null);
       toast.success('Ownership transferred successfully');

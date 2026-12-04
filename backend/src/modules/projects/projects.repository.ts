@@ -65,8 +65,25 @@ export class ProjectsRepository {
     });
   }
 
+  async findSummaryById(id: string) {
+    return prisma.project.findFirst({
+      where: { id, deletedAt: null },
+      select: {
+        id: true,
+        workspaceId: true,
+        name: true,
+        key: true,
+        status: true,
+        priority: true,
+        isArchived: true,
+        createdById: true
+      }
+    });
+  }
+
   async findById(id: string) {
     return prisma.project.findFirst({
+      relationLoadStrategy: 'join',
       where: { id, deletedAt: null },
       include: {
         workspace: {
@@ -135,6 +152,7 @@ export class ProjectsRepository {
     }
 
     return prisma.project.findMany({
+      relationLoadStrategy: 'join',
       where: whereClause,
       include: {
         creator: {
@@ -215,6 +233,7 @@ export class ProjectsRepository {
 
   async getProjectActivity(projectId: string, limit: number = 50) {
     return prisma.activityLog.findMany({
+      relationLoadStrategy: 'join',
       where: { projectId },
       include: {
         actor: { select: { id: true, name: true, email: true, avatarUrl: true } }

@@ -60,26 +60,49 @@ export class AnalyticsRepository {
           JOIN board_columns c ON c.id = t."boardColumnId"
           JOIN accessible_projects ap ON ap.id = t."projectId"
           WHERE t."deletedAt" IS NULL AND t."isArchived" = false
+        ),
+        project_stats AS (
+          SELECT
+            COUNT(*)::int AS "totalProjects",
+            COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS "activeProjects"
+          FROM accessible_projects
+        ),
+        user_task_stats AS (
+          SELECT
+            COUNT(*)::int AS "assignedTotal",
+            COUNT(*) FILTER (WHERE "isCompletedColumn" = true)::int AS "assignedCompleted",
+            COUNT(*) FILTER (WHERE "isCompletedColumn" = false AND "dueDate" < $3)::int AS "assignedOverdue",
+            COUNT(*) FILTER (WHERE "isCompletedColumn" = false AND "dueDate" >= $3 AND "dueDate" <= $4)::int AS "assignedUpcoming",
+            COUNT(*) FILTER (WHERE priority = 'LOW')::int AS "assignedLow",
+            COUNT(*) FILTER (WHERE priority = 'MEDIUM')::int AS "assignedMedium",
+            COUNT(*) FILTER (WHERE priority = 'HIGH')::int AS "assignedHigh",
+            COUNT(*) FILTER (WHERE priority = 'URGENT')::int AS "assignedUrgent"
+          FROM user_tasks
+        ),
+        team_task_stats AS (
+          SELECT
+            COUNT(*)::int AS "teamTotal",
+            COUNT(*) FILTER (WHERE "isCompletedColumn" = true)::int AS "teamCompleted",
+            COUNT(*) FILTER (WHERE "isCompletedColumn" = false AND "dueDate" < $3)::int AS "teamOverdue"
+          FROM team_tasks
         )
         SELECT
           COALESCE((SELECT count FROM ws_count), 0)::int AS "workspacesCount",
           (SELECT "role" FROM ws_membership) AS "userRole",
-          COALESCE((SELECT COUNT(*)::int FROM accessible_projects), 0)::int AS "totalProjects",
-          COALESCE((SELECT COUNT(*)::int FROM accessible_projects WHERE status = 'ACTIVE'), 0)::int AS "activeProjects",
+          COALESCE((SELECT "totalProjects" FROM project_stats), 0)::int AS "totalProjects",
+          COALESCE((SELECT "activeProjects" FROM project_stats), 0)::int AS "activeProjects",
           COALESCE((SELECT count FROM members_count), 0)::int AS "totalMembers",
-          -- User tasks aggregations
-          COALESCE((SELECT COUNT(*)::int FROM user_tasks), 0)::int AS "assignedTotal",
-          COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE "isCompletedColumn" = true), 0)::int AS "assignedCompleted",
-          COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE "isCompletedColumn" = false AND "dueDate" < $3), 0)::int AS "assignedOverdue",
-          COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE "isCompletedColumn" = false AND "dueDate" >= $3 AND "dueDate" <= $4), 0)::int AS "assignedUpcoming",
-          COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE priority = 'LOW'), 0)::int AS "assignedLow",
-          COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE priority = 'MEDIUM'), 0)::int AS "assignedMedium",
-          COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE priority = 'HIGH'), 0)::int AS "assignedHigh",
-          COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE priority = 'URGENT'), 0)::int AS "assignedUrgent",
-          -- Team tasks aggregations
-          COALESCE((SELECT COUNT(*)::int FROM team_tasks), 0)::int AS "teamTotal",
-          COALESCE((SELECT COUNT(*)::int FROM team_tasks WHERE "isCompletedColumn" = true), 0)::int AS "teamCompleted",
-          COALESCE((SELECT COUNT(*)::int FROM team_tasks WHERE "isCompletedColumn" = false AND "dueDate" < $3), 0)::int AS "teamOverdue"
+          COALESCE((SELECT "assignedTotal" FROM user_task_stats), 0)::int AS "assignedTotal",
+          COALESCE((SELECT "assignedCompleted" FROM user_task_stats), 0)::int AS "assignedCompleted",
+          COALESCE((SELECT "assignedOverdue" FROM user_task_stats), 0)::int AS "assignedOverdue",
+          COALESCE((SELECT "assignedUpcoming" FROM user_task_stats), 0)::int AS "assignedUpcoming",
+          COALESCE((SELECT "assignedLow" FROM user_task_stats), 0)::int AS "assignedLow",
+          COALESCE((SELECT "assignedMedium" FROM user_task_stats), 0)::int AS "assignedMedium",
+          COALESCE((SELECT "assignedHigh" FROM user_task_stats), 0)::int AS "assignedHigh",
+          COALESCE((SELECT "assignedUrgent" FROM user_task_stats), 0)::int AS "assignedUrgent",
+          COALESCE((SELECT "teamTotal" FROM team_task_stats), 0)::int AS "teamTotal",
+          COALESCE((SELECT "teamCompleted" FROM team_task_stats), 0)::int AS "teamCompleted",
+          COALESCE((SELECT "teamOverdue" FROM team_task_stats), 0)::int AS "teamOverdue"
       `, workspaceId, userId, now, tomorrow);
 
       const row = rawData[0] || {};
@@ -150,19 +173,37 @@ export class AnalyticsRepository {
         JOIN task_assignees ta ON ta."taskId" = t.id AND ta."userId" = $1::uuid
         JOIN accessible_projects ap ON ap.id = t."projectId"
         WHERE t."deletedAt" IS NULL AND t."isArchived" = false
+      ),
+      project_stats AS (
+        SELECT
+          COUNT(*)::int AS "totalProjects",
+          COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS "activeProjects"
+        FROM accessible_projects
+      ),
+      user_task_stats AS (
+        SELECT
+          COUNT(*)::int AS "assignedTotal",
+          COUNT(*) FILTER (WHERE "isCompletedColumn" = true)::int AS "assignedCompleted",
+          COUNT(*) FILTER (WHERE "isCompletedColumn" = false AND "dueDate" < $2)::int AS "assignedOverdue",
+          COUNT(*) FILTER (WHERE "isCompletedColumn" = false AND "dueDate" >= $2 AND "dueDate" <= $3)::int AS "assignedUpcoming",
+          COUNT(*) FILTER (WHERE priority = 'LOW')::int AS "assignedLow",
+          COUNT(*) FILTER (WHERE priority = 'MEDIUM')::int AS "assignedMedium",
+          COUNT(*) FILTER (WHERE priority = 'HIGH')::int AS "assignedHigh",
+          COUNT(*) FILTER (WHERE priority = 'URGENT')::int AS "assignedUrgent"
+        FROM user_tasks
       )
       SELECT
         COALESCE((SELECT count FROM ws_count), 0)::int AS "workspacesCount",
-        COALESCE((SELECT COUNT(*)::int FROM accessible_projects), 0)::int AS "totalProjects",
-        COALESCE((SELECT COUNT(*)::int FROM accessible_projects WHERE status = 'ACTIVE'), 0)::int AS "activeProjects",
-        COALESCE((SELECT COUNT(*)::int FROM user_tasks), 0)::int AS "assignedTotal",
-        COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE "isCompletedColumn" = true), 0)::int AS "assignedCompleted",
-        COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE "isCompletedColumn" = false AND "dueDate" < $2), 0)::int AS "assignedOverdue",
-        COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE "isCompletedColumn" = false AND "dueDate" >= $2 AND "dueDate" <= $3), 0)::int AS "assignedUpcoming",
-        COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE priority = 'LOW'), 0)::int AS "assignedLow",
-        COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE priority = 'MEDIUM'), 0)::int AS "assignedMedium",
-        COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE priority = 'HIGH'), 0)::int AS "assignedHigh",
-        COALESCE((SELECT COUNT(*)::int FROM user_tasks WHERE priority = 'URGENT'), 0)::int AS "assignedUrgent"
+        COALESCE((SELECT "totalProjects" FROM project_stats), 0)::int AS "totalProjects",
+        COALESCE((SELECT "activeProjects" FROM project_stats), 0)::int AS "activeProjects",
+        COALESCE((SELECT "assignedTotal" FROM user_task_stats), 0)::int AS "assignedTotal",
+        COALESCE((SELECT "assignedCompleted" FROM user_task_stats), 0)::int AS "assignedCompleted",
+        COALESCE((SELECT "assignedOverdue" FROM user_task_stats), 0)::int AS "assignedOverdue",
+        COALESCE((SELECT "assignedUpcoming" FROM user_task_stats), 0)::int AS "assignedUpcoming",
+        COALESCE((SELECT "assignedLow" FROM user_task_stats), 0)::int AS "assignedLow",
+        COALESCE((SELECT "assignedMedium" FROM user_task_stats), 0)::int AS "assignedMedium",
+        COALESCE((SELECT "assignedHigh" FROM user_task_stats), 0)::int AS "assignedHigh",
+        COALESCE((SELECT "assignedUrgent" FROM user_task_stats), 0)::int AS "assignedUrgent"
     `, userId, now, tomorrow);
 
     const row = rawData[0] || {};

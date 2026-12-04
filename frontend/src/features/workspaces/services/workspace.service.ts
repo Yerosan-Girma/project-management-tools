@@ -22,25 +22,13 @@ export interface UpdateWorkspaceInput {
 
 export const workspaceService = {
   async getWorkspaces(): Promise<Workspace[]> {
-    return queryClient.fetchQuery({
-      queryKey: ['workspaces'],
-      queryFn: async () => {
-        const response = await api.get<ApiResponse<Workspace[]>>('/workspaces');
-        return response.data.data;
-      },
-      staleTime: 1000 * 30, // 30s cache
-    });
+    const response = await api.get<ApiResponse<Workspace[]>>('/workspaces');
+    return response.data.data;
   },
 
   async getWorkspace(workspaceId: string): Promise<Workspace> {
-    return queryClient.fetchQuery({
-      queryKey: ['workspace', workspaceId],
-      queryFn: async () => {
-        const response = await api.get<ApiResponse<Workspace>>(`/workspaces/${workspaceId}`);
-        return response.data.data;
-      },
-      staleTime: 1000 * 30,
-    });
+    const response = await api.get<ApiResponse<Workspace>>(`/workspaces/${workspaceId}`);
+    return response.data.data;
   },
 
   async createWorkspace(data: CreateWorkspaceInput): Promise<Workspace> {
@@ -81,11 +69,14 @@ export const workspaceService = {
       `/workspaces/${workspaceId}/members/${userId}/role`,
       { role }
     );
+    queryClient.invalidateQueries({ queryKey: ['workspace-members', workspaceId] });
     return response.data.data;
   },
 
   async removeMember(workspaceId: string, userId: string): Promise<void> {
     await api.delete(`/workspaces/${workspaceId}/members/${userId}`);
+    queryClient.invalidateQueries({ queryKey: ['workspace-members', workspaceId] });
+    queryClient.invalidateQueries({ queryKey: ['workspaces'] });
   },
 
   async transferOwnership(workspaceId: string, newOwnerUserId: string): Promise<Workspace> {
@@ -93,6 +84,9 @@ export const workspaceService = {
       `/workspaces/${workspaceId}/transfer-ownership`,
       { newOwnerUserId }
     );
+    queryClient.invalidateQueries({ queryKey: ['workspace-members', workspaceId] });
+    queryClient.invalidateQueries({ queryKey: ['workspace', workspaceId] });
+    queryClient.invalidateQueries({ queryKey: ['workspaces'] });
     return response.data.data;
   },
 
@@ -112,17 +106,20 @@ export const workspaceService = {
       `/invitations/workspaces/${workspaceId}`,
       { email, role }
     );
+    queryClient.invalidateQueries({ queryKey: ['workspace-invitations', workspaceId] });
     return response.data.data;
   },
 
   async cancelInvitation(workspaceId: string, invitationId: string): Promise<void> {
     await api.delete(`/invitations/workspaces/${workspaceId}/${invitationId}`);
+    queryClient.invalidateQueries({ queryKey: ['workspace-invitations', workspaceId] });
   },
 
   async resendInvitation(workspaceId: string, invitationId: string): Promise<WorkspaceInvitation> {
     const response = await api.post<ApiResponse<WorkspaceInvitation>>(
       `/invitations/workspaces/${workspaceId}/${invitationId}/resend`
     );
+    queryClient.invalidateQueries({ queryKey: ['workspace-invitations', workspaceId] });
     return response.data.data;
   },
 
@@ -138,10 +135,13 @@ export const workspaceService = {
 
   async acceptInvitation(token: string): Promise<any> {
     const response = await api.post<ApiResponse<any>>('/invitations/accept', { token });
+    queryClient.invalidateQueries({ queryKey: ['pending-invitations'] });
+    queryClient.invalidateQueries({ queryKey: ['workspaces'] });
     return response.data.data;
   },
 
   async rejectInvitation(token: string): Promise<void> {
     await api.post('/invitations/reject', { token });
+    queryClient.invalidateQueries({ queryKey: ['pending-invitations'] });
   },
 };

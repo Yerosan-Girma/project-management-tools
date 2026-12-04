@@ -108,12 +108,23 @@ export class DeadlineJob {
   // Start periodic background scheduler
   static startScheduler(intervalMinutes: number = 60): NodeJS.Timeout {
     logger.info(`⏰ Deadline background scheduler initialized (interval: ${intervalMinutes} min).`);
-    // Run initial scan
-    DeadlineJob.checkUpcomingDeadlines().catch((e) => logger.error(`Deadline check error: ${e.message}`));
+    let running = false;
+    const run = () => {
+      if (running) return;
+      running = true;
+      Promise.all([DeadlineJob.checkUpcomingDeadlines(), DeadlineJob.checkOverdueTasks()])
+        .catch((e) => logger.error(`Deadline check error: ${e.message}`))
+        .finally(() => {
+          running = false;
+        });
+    };
 
-    return setInterval(() => {
-      DeadlineJob.checkUpcomingDeadlines().catch((e) => logger.error(`Deadline check error: ${e.message}`));
-      DeadlineJob.checkOverdueTasks().catch((e) => logger.error(`Overdue check error: ${e.message}`));
-    }, intervalMinutes * 60 * 1000);
+    // Wait until after cold start. An immediate scan competes with the first user requests
+    // for the small database pool and makes the app feel stuck right after Render wakes up.
+    const startupDelay = setTimeout(run, 90_000);
+    const timer = setInterval(run, intervalMinutes * 60 * 1000);
+    timer.unref?.();
+    startupDelay.unref?.();
+    return timer;
   }
 }

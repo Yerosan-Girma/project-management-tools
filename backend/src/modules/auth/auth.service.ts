@@ -10,6 +10,7 @@ import { AppError, ErrorCode } from '../../utils/app-error';
 import { UserStatus } from '../../constants/status';
 import { sendEmail } from '../../config/email';
 import { logger } from '../../utils/logger';
+import { invalidateAuthUserCache } from '../../middleware/authenticate';
 import {
   RegisterInput,
   LoginInput,
@@ -17,6 +18,13 @@ import {
   ResetPasswordInput,
   GoogleAuthInput
 } from './auth.schema';
+
+export const ARGON2_OPTIONS = {
+  type: argon2.argon2id,
+  memoryCost: 19456, // 19 MiB (OWASP recommended Argon2id baseline; avoids memory/CPU thrash on 512MB containers)
+  timeCost: 2,
+  parallelism: 1
+} as const;
 
 export class AuthService {
   constructor(
@@ -26,12 +34,7 @@ export class AuthService {
 
   // Hash password using Argon2id
   async hashPassword(password: string): Promise<string> {
-    return argon2.hash(password, {
-      type: argon2.argon2id,
-      memoryCost: 65536,
-      timeCost: 3,
-      parallelism: 4
-    });
+    return argon2.hash(password, ARGON2_OPTIONS);
   }
 
   // Verify password using Argon2id
@@ -234,6 +237,14 @@ export class AuthService {
     const isValidPassword = await this.verifyPassword(user.passwordHash, input.password);
     if (!isValidPassword) {
       throw AppError.unauthenticated('Invalid email or password.');
+    }
+
+    // Transparently upgrade legacy heavier hashes to current OWASP Argon2id parameters
+    // without blocking this login response (skip in test runs to avoid post-teardown DB writes).
+    if (env.NODE_ENV !== 'test' && argon2.needsRehash(user.passwordHash, ARGON2_OPTIONS)) {
+      void this.hashPassword(input.password)
+        .then((upgradedHash) => this.authRepo.updateUser(user.id, { passwordHash: upgradedHash }))
+        .catch(() => {});
     }
 
     if (user.status === UserStatus.SUSPENDED) {
@@ -601,6 +612,7 @@ export class AuthService {
     await this.authRepo.updateUser(tokenRecord.userId, {
       emailVerifiedAt: new Date()
     });
+    invalidateAuthUserCache(tokenRecord.userId);
 
     await this.authRepo.markEmailVerificationTokenUsed(tokenRecord.id);
 
@@ -660,6 +672,7 @@ export class AuthService {
     await this.authRepo.updateUser(tokenRecord.userId, {
       passwordHash
     });
+    invalidateAuthUserCache(tokenRecord.userId);
 
     await this.authRepo.markPasswordResetTokenUsed(tokenRecord.id);
 

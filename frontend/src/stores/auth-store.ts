@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { User, AuthTokens } from '../types/auth.types';
+import { queryClient } from '../app/query-client';
 
 interface AuthState {
   user: User | null;
@@ -31,6 +32,10 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 
   setAuth: (user, tokens) => {
+    const prevUserId = useAuthStore.getState().user?.id;
+    if (prevUserId && prevUserId !== user.id) {
+      queryClient.clear();
+    }
     localStorage.setItem('teamflow_user', JSON.stringify(user));
     localStorage.setItem('teamflow_access_token', tokens.accessToken);
     if (tokens.refreshToken) {
@@ -57,6 +62,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 
   logout: () => {
+    queryClient.clear();
     localStorage.removeItem('teamflow_user');
     localStorage.removeItem('teamflow_access_token');
     localStorage.removeItem('teamflow_refresh_token');

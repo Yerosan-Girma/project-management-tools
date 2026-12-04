@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { Link, NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   LayoutDashboard,
   FolderGit2,
@@ -25,25 +26,35 @@ import { toast } from 'sonner';
 import { useAuthStore } from '../../stores/auth-store';
 import { useWorkspaceStore } from '../../stores/workspace-store';
 import { useUIStore } from '../../stores/ui-store';
+import { authService } from '../../features/auth/services/auth.service';
 import { workspaceService } from '../../features/workspaces/services/workspace.service';
 import { projectService } from '../../features/projects/services/project.service';
 import { notificationService } from '../../features/notifications/services/notification.service';
+import { useAppBootstrap } from '../../features/system/hooks/use-bootstrap';
 import { socketService } from '../../services/socket';
-import { Project } from '../../types/project.types';
 import { Avatar } from '../ui/Avatar';
-import { CreateProjectModal } from '../../features/projects/components/CreateProjectModal';
-import { CreateWorkspaceModal } from '../../features/workspaces/components/CreateWorkspaceModal';
+
+const CreateProjectModal = lazy(() =>
+  import('../../features/projects/components/CreateProjectModal').then((m) => ({
+    default: m.CreateProjectModal,
+  }))
+);
+const CreateWorkspaceModal = lazy(() =>
+  import('../../features/workspaces/components/CreateWorkspaceModal').then((m) => ({
+    default: m.CreateWorkspaceModal,
+  }))
+);
 
 export const AppLayout: React.FC = () => {
   const { user, accessToken, logout } = useAuthStore();
   const { workspaces, currentWorkspace, setCurrentWorkspace, setWorkspaces } = useWorkspaceStore();
   const { theme, toggleTheme } = useUIStore();
+  const queryClient = useQueryClient();
+  const { isBootstrapping } = useAppBootstrap();
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [sidebarProjects, setSidebarProjects] = useState<Project[]>([]);
   const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false);
   const [isCreateWorkspaceOpen, setIsCreateWorkspaceOpen] = useState(false);
 
@@ -64,66 +75,58 @@ export const AppLayout: React.FC = () => {
     }
   }, [currentWorkspace?.id]);
 
-  // Load user workspaces and unread notifications
-  useEffect(() => {
-    let isMounted = true;
-    const loadInitialData = async () => {
-      try {
-        const [wsList, unread] = await Promise.all([
-          workspaceService.getWorkspaces(),
-          notificationService.getUnreadCount().catch(() => 0),
-        ]);
-        if (isMounted) {
-          setWorkspaces(wsList);
-          if (!currentWorkspace && wsList.length > 0) {
-            setCurrentWorkspace(wsList[0]);
-          }
-          setUnreadCount(unread);
-        }
-      } catch {
-        // Handled silently
-      }
-    };
-    loadInitialData();
+  // Shared cached workspace list & unread notifications (pre-hydrated by bootstrap)
+  const { data: fetchedWorkspaces } = useQuery({
+    queryKey: ['workspaces'],
+    queryFn: () => workspaceService.getWorkspaces(),
+    enabled: !isBootstrapping,
+    staleTime: 1000 * 60,
+  });
 
-    // Listen for live notifications
+  useEffect(() => {
+    if (fetchedWorkspaces) {
+      setWorkspaces(fetchedWorkspaces);
+      if (!currentWorkspace && fetchedWorkspaces.length > 0) {
+        setCurrentWorkspace(fetchedWorkspaces[0]);
+      }
+    }
+  }, [fetchedWorkspaces, currentWorkspace, setCurrentWorkspace, setWorkspaces]);
+
+  const { data: unreadCount = 0 } = useQuery({
+    queryKey: ['unread-notifications-count'],
+    queryFn: () => notificationService.getUnreadCount(),
+    enabled: !isBootstrapping,
+    staleTime: 1000 * 30,
+  });
+
+  // Listen for live notifications and update cached unread badge without polling
+  useEffect(() => {
     const handleNewNotification = (data: { title?: string; message?: string }) => {
-      setUnreadCount((prev) => prev + 1);
+      queryClient.setQueryData<number>(['unread-notifications-count'], (prev = 0) => prev + 1);
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
       toast.info(data.title || 'New Notification', {
         description: data.message,
       });
     };
 
     socketService.on('notification:new', handleNewNotification);
-
     return () => {
-      isMounted = false;
       socketService.off('notification:new', handleNewNotification);
     };
-  }, [setWorkspaces]);
+  }, [queryClient]);
 
-  // Fetch quick projects for sidebar when currentWorkspace changes
-  useEffect(() => {
-    let isMounted = true;
-    if (currentWorkspace?.id) {
-      projectService
-        .getWorkspaceProjects(currentWorkspace.id)
-        .then((data) => {
-          if (isMounted) setSidebarProjects(data.slice(0, 6));
-        })
-        .catch(() => {
-          if (isMounted) setSidebarProjects([]);
-        });
-    } else {
-      setSidebarProjects([]);
-    }
-    return () => {
-      isMounted = false;
-    };
-  }, [currentWorkspace?.id]);
+  // Shared cached sidebar projects (pre-hydrated by bootstrap)
+  const { data: workspaceProjects = [] } = useQuery({
+    queryKey: ['workspace-projects', currentWorkspace?.id],
+    queryFn: () => projectService.getWorkspaceProjects(currentWorkspace!.id),
+    enabled: Boolean(currentWorkspace?.id && !isBootstrapping),
+    staleTime: 1000 * 30,
+  });
+  const sidebarProjects = workspaceProjects.slice(0, 6);
 
   const handleLogout = async () => {
     socketService.disconnect();
+    void authService.logout().catch(() => {});
     logout();
     navigate('/login');
   };
@@ -533,24 +536,32 @@ export const AppLayout: React.FC = () => {
         </div>
       </main>
 
-      {/* Global Modals for Quick Creation from Sidebar */}
-      <CreateProjectModal
-        isOpen={isCreateProjectOpen}
-        onClose={() => setIsCreateProjectOpen(false)}
-        onCreated={() => {
-          if (currentWorkspace?.id) {
-            projectService.getWorkspaceProjects(currentWorkspace.id).then(setSidebarProjects);
-          }
-        }}
-      />
+      {/* Global Modals for Quick Creation from Sidebar (lazy-loaded on open) */}
+      <Suspense fallback={null}>
+        {isCreateProjectOpen && (
+          <CreateProjectModal
+            isOpen={isCreateProjectOpen}
+            onClose={() => setIsCreateProjectOpen(false)}
+            onCreated={() => {
+              if (currentWorkspace?.id) {
+                queryClient.invalidateQueries({
+                  queryKey: ['workspace-projects', currentWorkspace.id],
+                });
+              }
+            }}
+          />
+        )}
 
-      <CreateWorkspaceModal
-        isOpen={isCreateWorkspaceOpen}
-        onClose={() => setIsCreateWorkspaceOpen(false)}
-        onCreated={() => {
-          workspaceService.getWorkspaces().then(setWorkspaces);
-        }}
-      />
+        {isCreateWorkspaceOpen && (
+          <CreateWorkspaceModal
+            isOpen={isCreateWorkspaceOpen}
+            onClose={() => setIsCreateWorkspaceOpen(false)}
+            onCreated={() => {
+              queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

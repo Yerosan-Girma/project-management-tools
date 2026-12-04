@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Kanban,
   BarChart2,
@@ -29,15 +30,12 @@ import { boardService } from '../../boards/services/board.service';
 import { taskService } from '../../tasks/services/task.service';
 import {
   Project,
-  ProjectOverview,
-  ProjectMember,
   ProjectRole,
   ProjectStatus,
   PriorityLevel,
 } from '../../../types/project.types';
-import { Activity } from '../../../types/activity.types';
-import { WorkspaceMember, WorkspaceInvitation } from '../../../types/workspace.types';
-import { Board, BoardColumn } from '../../../types/board.types';
+import { WorkspaceInvitation } from '../../../types/workspace.types';
+import { BoardColumn } from '../../../types/board.types';
 import { Task } from '../../../types/task.types';
 import { Card, CardHeader, CardTitle, CardContent } from '../../../components/ui/Card';
 import { Button } from '../../../components/ui/Button';
@@ -49,24 +47,21 @@ import { Avatar } from '../../../components/ui/Avatar';
 import { Modal } from '../../../components/ui/Modal';
 import { Tabs } from '../../../components/ui/Tabs';
 import { KanbanBoard } from '../../boards/components/KanbanBoard';
-import { CreateTaskModal } from '../../tasks/components/CreateTaskModal';
-import { TaskDetailModal } from '../../tasks/components/TaskDetailModal';
 import { getErrorMessage } from '../../../utils/error';
+
+const CreateTaskModal = lazy(() =>
+  import('../../tasks/components/CreateTaskModal').then((m) => ({ default: m.CreateTaskModal }))
+);
+const TaskDetailModal = lazy(() =>
+  import('../../tasks/components/TaskDetailModal').then((m) => ({ default: m.TaskDetailModal }))
+);
 
 export const ProjectDetailPage: React.FC = () => {
   const { projectId } = useParams<{ projectId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const currentTab = searchParams.get('tab') || 'board';
   const navigate = useNavigate();
-
-  const [project, setProject] = useState<Project | null>(null);
-  const [overview, setOverview] = useState<ProjectOverview | null>(null);
-  const [members, setMembers] = useState<ProjectMember[]>([]);
-  const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMember[]>([]);
-  const [activities, setActivities] = useState<Activity[]>([]);
-  const [boards, setBoards] = useState<Board[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const queryClient = useQueryClient();
 
   // Search & Filter for List view
   const [listSearch, setListSearch] = useState('');
@@ -90,7 +85,6 @@ export const ProjectDetailPage: React.FC = () => {
   const [isAddMemberOpen, setIsAddMemberOpen] = useState(false);
   const [selectedUserId, setSelectedUserId] = useState('');
   const [selectedRole, setSelectedRole] = useState<ProjectRole>('MEMBER');
-  const [projectInvitations, setProjectInvitations] = useState<WorkspaceInvitation[]>([]);
   const [inviteModalTab, setInviteModalTab] = useState<'workspace' | 'email'>('workspace');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteEmailRole, setInviteEmailRole] = useState<ProjectRole>('MEMBER');
@@ -105,6 +99,86 @@ export const ProjectDetailPage: React.FC = () => {
 
   const { user } = useAuthStore();
   const { currentWorkspace } = useWorkspaceStore();
+
+  // Parallel cached core queries (all start immediately on route entry without serial waterfalls)
+  const projectQuery = useQuery({
+    queryKey: ['project', projectId],
+    queryFn: () => projectService.getProject(projectId!),
+    enabled: Boolean(projectId),
+    staleTime: 1000 * 30,
+  });
+
+  const boardsQuery = useQuery({
+    queryKey: ['project-boards', projectId],
+    queryFn: () => boardService.getProjectBoards(projectId!),
+    enabled: Boolean(projectId),
+    staleTime: 1000 * 60 * 5,
+  });
+
+  // Start project tasks at t=0 in parallel with project + boards so KanbanBoard/List tab never wait in a serial waterfall
+  const tasksQuery = useQuery({
+    queryKey: ['project-tasks', projectId],
+    queryFn: () => taskService.getProjectTasks(projectId!),
+    enabled: Boolean(projectId),
+    staleTime: 1000 * 30,
+  });
+
+  const project = projectQuery.data ?? null;
+  const boards = boardsQuery.data ?? [];
+  const tasks = tasksQuery.data ?? [];
+  const members = project?.members ?? [];
+
+  const workspaceIdForMembers = project?.workspaceId ?? currentWorkspace?.id;
+  const workspaceMembersQuery = useQuery({
+    queryKey: ['workspace-members', workspaceIdForMembers],
+    queryFn: () => workspaceService.getMembers(workspaceIdForMembers!),
+    enabled: Boolean(workspaceIdForMembers),
+    staleTime: 1000 * 60,
+  });
+
+  const workspaceMembers = useMemo(
+    () => workspaceMembersQuery.data?.items ?? [],
+    [workspaceMembersQuery.data]
+  );
+
+  // Lazy tab-specific cached queries
+  const invitationsQuery = useQuery({
+    queryKey: ['project-invitations', projectId],
+    queryFn: () => projectService.getProjectInvitations(projectId!),
+    enabled: Boolean(projectId && (currentTab === 'members' || isAddMemberOpen)),
+    staleTime: 1000 * 30,
+  });
+
+  const overviewQuery = useQuery({
+    queryKey: ['project-overview', projectId],
+    queryFn: () => projectService.getProjectOverview(projectId!),
+    enabled: Boolean(projectId && currentTab === 'overview'),
+    staleTime: 1000 * 30,
+  });
+
+  const activitiesQuery = useQuery({
+    queryKey: ['project-activities', projectId],
+    queryFn: () => projectService.getProjectActivity(projectId!),
+    enabled: Boolean(projectId && currentTab === 'activity'),
+    staleTime: 1000 * 30,
+  });
+
+  const projectInvitations = invitationsQuery.data ?? [];
+  const overview = overviewQuery.data ?? null;
+  const activities = activitiesQuery.data ?? [];
+
+  // Sync settings inputs when project loads/updates
+  useEffect(() => {
+    if (project) {
+      setName(project.name);
+      setDescription(project.description || '');
+      setStatus(project.status);
+      setPriority(project.priority);
+      setTargetDate(project.targetDate ? project.targetDate.slice(0, 10) : '');
+    }
+  }, [project]);
+
+  const isLoading = (!project && projectQuery.isLoading) || (!boards.length && boardsQuery.isLoading);
 
   const isPlatformAdmin = user?.platformRole === 'PLATFORM_ADMIN';
   const isWorkspaceOwner = !!(currentWorkspace && user && currentWorkspace.ownerId === user.id);
@@ -128,69 +202,20 @@ export const ProjectDetailPage: React.FC = () => {
   const canEdit = myRole === 'MANAGER' || myRole === 'MEMBER';
   const isViewer = myRole === 'VIEWER';
 
-  const loadProjectData = useCallback(async () => {
+  const loadProjectData = useCallback(() => {
     if (!projectId) return;
-    try {
-      setIsLoading(true);
-      const [proj, boardsData] = await Promise.all([
-        projectService.getProject(projectId),
-        boardService.getProjectBoards(projectId),
-      ]);
+    queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+    queryClient.invalidateQueries({ queryKey: ['project-boards', projectId] });
+  }, [queryClient, projectId]);
 
-      setProject(proj);
-      setName(proj.name);
-      setDescription(proj.description || '');
-      setStatus(proj.status);
-      setPriority(proj.priority);
-      setTargetDate(proj.targetDate ? proj.targetDate.slice(0, 10) : '');
-      setMembers(proj.members || []);
-      setBoards(boardsData);
-
-      // Load workspace members for the Add Member modal
-      if (proj.workspaceId) {
-        const wsMembers = await workspaceService.getMembers(proj.workspaceId);
-        setWorkspaceMembers(wsMembers.items || []);
-      }
-    } catch {
-      toast.error('Failed to load project details');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [projectId]);
-
-  const loadProjectTasks = useCallback(async () => {
+  const refreshProjectData = useCallback(() => {
     if (!projectId) return;
-    const tasksData = await taskService.getProjectTasks(projectId);
-    const parsedTasks: Task[] = Array.isArray(tasksData)
-      ? tasksData
-      : (tasksData as any)?.items || [];
-    setTasks(parsedTasks);
-  }, [projectId]);
-
-  const refreshProjectData = useCallback(async () => {
-    await loadProjectData();
-    if (currentTab === 'list') {
-      await loadProjectTasks();
-    }
-  }, [currentTab, loadProjectData, loadProjectTasks]);
-
-  useEffect(() => {
-    loadProjectData();
-  }, [loadProjectData]);
-
-  // Load tab-specific data on tab switch
-  useEffect(() => {
-    if (!projectId) return;
-    if (currentTab === 'members' || isAddMemberOpen) {
-      projectService.getProjectInvitations(projectId).then(setProjectInvitations).catch(() => {});
-    } else if (currentTab === 'overview') {
-      projectService.getProjectOverview(projectId).then(setOverview).catch(() => {});
-    } else if (currentTab === 'activity') {
-      projectService.getProjectActivity(projectId).then(setActivities).catch(() => {});
-    } else if (currentTab === 'list') {
-      loadProjectTasks().catch(() => {});
-    }
-  }, [projectId, currentTab, isAddMemberOpen, loadProjectTasks]);
+    queryClient.invalidateQueries({ queryKey: ['project-tasks', projectId] });
+    queryClient.invalidateQueries({ queryKey: ['project-overview', projectId] });
+    queryClient.invalidateQueries({ queryKey: ['project-activities', projectId] });
+    queryClient.invalidateQueries({ queryKey: ['my-tasks'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
+  }, [queryClient, projectId]);
 
   const handleTabChange = (tabId: string) => {
     setSearchParams({ tab: tabId });
@@ -219,7 +244,7 @@ export const ProjectDetailPage: React.FC = () => {
 
     try {
       await taskService.moveTask(task.id, targetColId, 0);
-      setTasks((prev) =>
+      queryClient.setQueryData<Task[]>(['project-tasks', projectId], (prev = []) =>
         prev.map((t) =>
           t.id === task.id
             ? {
@@ -230,6 +255,9 @@ export const ProjectDetailPage: React.FC = () => {
             : t
         )
       );
+      queryClient.invalidateQueries({ queryKey: ['project-overview', projectId] });
+      queryClient.invalidateQueries({ queryKey: ['my-tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
       toast.success(isCurrentlyCompleted ? 'Task marked incomplete' : 'Task completed!');
     } catch {
       toast.error('Failed to update task status');
@@ -248,7 +276,9 @@ export const ProjectDetailPage: React.FC = () => {
         priority,
         targetDate: targetDate ? new Date(targetDate).toISOString() : undefined,
       });
-      setProject(updated);
+      queryClient.setQueryData<Project>(['project', projectId], (prev) =>
+        prev ? { ...prev, ...updated } : updated
+      );
       toast.success('Project settings updated');
     } catch {
       toast.error('Failed to update project settings');
@@ -320,8 +350,7 @@ export const ProjectDetailPage: React.FC = () => {
             description: 'The email could not be sent. Copy and share the invitation link directly.',
           });
         }
-        const updatedInvs = await projectService.getProjectInvitations(project.id).catch(() => []);
-        setProjectInvitations(updatedInvs);
+        queryClient.invalidateQueries({ queryKey: ['project-invitations', projectId] });
       }
     } catch (err: unknown) {
       toast.error(getErrorMessage(err, 'Failed to send project invitation'));
@@ -344,7 +373,7 @@ export const ProjectDetailPage: React.FC = () => {
           description: 'The email could not be sent. Copy and share the refreshed invitation link.',
         });
       }
-      setProjectInvitations((prev) =>
+      queryClient.setQueryData<WorkspaceInvitation[]>(['project-invitations', projectId], (prev = []) =>
         prev.map((i) => (i.id === invitationId ? updated : i))
       );
     } catch (err: unknown) {
@@ -359,7 +388,9 @@ export const ProjectDetailPage: React.FC = () => {
     try {
       await projectService.cancelProjectInvitation(project.id, invitationId);
       toast.success('Project invitation revoked');
-      setProjectInvitations((prev) => prev.filter((i) => i.id !== invitationId));
+      queryClient.setQueryData<WorkspaceInvitation[]>(['project-invitations', projectId], (prev = []) =>
+        prev.filter((i) => i.id !== invitationId)
+      );
     } catch (err: unknown) {
       toast.error(getErrorMessage(err, 'Failed to cancel project invitation'));
     }
@@ -370,7 +401,9 @@ export const ProjectDetailPage: React.FC = () => {
     if (!confirm('Remove member from this project?')) return;
     try {
       await projectService.removeProjectMember(project.id, userId);
-      setMembers((prev) => prev.filter((m) => m.userId !== userId));
+      queryClient.setQueryData<Project>(['project', projectId], (prev) =>
+        prev ? { ...prev, members: (prev.members || []).filter((m) => m.userId !== userId) } : prev
+      );
       toast.success('Member removed');
     } catch {
       toast.error('Failed to remove member');
@@ -381,8 +414,15 @@ export const ProjectDetailPage: React.FC = () => {
     if (!project) return;
     try {
       await projectService.updateProjectMemberRole(project.id, userId, newRole);
-      setMembers((prev) =>
-        prev.map((m) => (m.userId === userId ? { ...m, role: newRole } : m))
+      queryClient.setQueryData<Project>(['project', projectId], (prev) =>
+        prev
+          ? {
+              ...prev,
+              members: (prev.members || []).map((m) =>
+                m.userId === userId ? { ...m, role: newRole } : m
+              ),
+            }
+          : prev
       );
       toast.success('Member role updated');
     } catch {
@@ -1107,34 +1147,35 @@ export const ProjectDetailPage: React.FC = () => {
         </div>
       )}
 
-      {/* Task Creation Modal */}
-      {isCreateTaskOpen && (
-        <CreateTaskModal
-          isOpen={isCreateTaskOpen}
-          onClose={() => setIsCreateTaskOpen(false)}
-          projectId={project.id}
-          columns={columns}
-          defaultColumnId={createTaskColumnId}
-          projectMembers={members}
-          onCreated={refreshProjectData}
-        />
-      )}
+      {/* Task Modals (lazy-loaded on demand) */}
+      <Suspense fallback={null}>
+        {isCreateTaskOpen && (
+          <CreateTaskModal
+            isOpen={isCreateTaskOpen}
+            onClose={() => setIsCreateTaskOpen(false)}
+            projectId={project.id}
+            columns={columns}
+            defaultColumnId={createTaskColumnId}
+            projectMembers={members}
+            onCreated={refreshProjectData}
+          />
+        )}
 
-      {/* Task Detail Modal */}
-      {isTaskDetailOpen && (
-        <TaskDetailModal
-          taskId={selectedTaskId}
-          isOpen={isTaskDetailOpen}
-          onClose={() => {
-            setIsTaskDetailOpen(false);
-            setSelectedTaskId(null);
-          }}
-          columns={columns}
-          projectMembers={members}
-          onTaskUpdated={refreshProjectData}
-          onTaskDeleted={refreshProjectData}
-        />
-      )}
+        {isTaskDetailOpen && (
+          <TaskDetailModal
+            taskId={selectedTaskId}
+            isOpen={isTaskDetailOpen}
+            onClose={() => {
+              setIsTaskDetailOpen(false);
+              setSelectedTaskId(null);
+            }}
+            columns={columns}
+            projectMembers={members}
+            onTaskUpdated={refreshProjectData}
+            onTaskDeleted={refreshProjectData}
+          />
+        )}
+      </Suspense>
 
       {/* Add / Invite Project Member Modal */}
       <Modal

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express, { Application, Request, Response } from 'express';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
@@ -11,6 +12,8 @@ import { generalLimiter } from './middleware/rate-limiter';
 import { notFoundHandler } from './middleware/not-found';
 import { errorHandler } from './middleware/error-handler';
 import { openApiSpec } from './docs/openapi';
+import { requestContextStorage } from './utils/request-context';
+import { recordRequestMetrics } from './utils/metrics';
 
 // Route imports
 import authRoutes from './modules/auth/auth.routes';
@@ -54,27 +57,68 @@ export function createApp(): Application {
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
   app.use(cookieParser());
 
-  // 4. Performance Monitoring: Server-Timing Header and Request Duration Measurement
+  // 4. Performance Monitoring: Request ID, AsyncLocalStorage DB timing, Server-Timing, and Metrics
   app.use((req, res, next) => {
-    const startedAt = performance.now();
+    const incomingId = req.headers['x-request-id'];
+    const requestId =
+      typeof incomingId === 'string' && incomingId.trim().length > 0 && incomingId.length <= 64
+        ? incomingId.trim()
+        : crypto.randomUUID();
+
+    const perfCtx = {
+      requestId,
+      startedAt: performance.now(),
+      dbDurationMs: 0,
+      dbQueryCount: 0
+    };
+
+    res.setHeader('X-Request-Id', requestId);
+
     const originalSend = res.send;
     res.send = function (body) {
       if (!res.headersSent) {
-        const durationMs = (performance.now() - startedAt).toFixed(1);
-        res.setHeader('Server-Timing', `app;dur=${durationMs};desc="App Server Response"`);
+        const durationMs = (performance.now() - perfCtx.startedAt).toFixed(1);
+        const timingParts = [`app;dur=${durationMs};desc="App Server Response"`];
+        if (perfCtx.dbQueryCount > 0) {
+          timingParts.push(
+            `db;dur=${perfCtx.dbDurationMs.toFixed(1)};desc="DB (${perfCtx.dbQueryCount} q)"`
+          );
+        }
+        res.setHeader('Server-Timing', timingParts.join(', '));
       }
       return originalSend.call(this, body);
     };
+
     res.on('finish', () => {
-      const durationMs = Math.round(performance.now() - startedAt);
+      const durationMs = Math.round(performance.now() - perfCtx.startedAt);
+      const dbDurationMs = Math.round(perfCtx.dbDurationMs * 10) / 10;
+      recordRequestMetrics({
+        method: req.method,
+        path: req.baseUrl ? `${req.baseUrl}${req.path}` : req.path,
+        statusCode: res.statusCode,
+        durationMs,
+        dbDurationMs,
+        dbQueryCount: perfCtx.dbQueryCount,
+        slowThresholdMs: env.SLOW_REQUEST_THRESHOLD_MS
+      });
+
       if (durationMs >= env.SLOW_REQUEST_THRESHOLD_MS && env.NODE_ENV !== 'test') {
         logger.warn(
-          { method: req.method, path: req.path, statusCode: res.statusCode, durationMs },
+          {
+            requestId,
+            method: req.method,
+            path: req.path,
+            statusCode: res.statusCode,
+            durationMs,
+            dbDurationMs,
+            dbQueryCount: perfCtx.dbQueryCount
+          },
           'Slow HTTP request'
         );
       }
     });
-    next();
+
+    requestContextStorage.run(perfCtx, () => next());
   });
 
   // 4.1 Structured Request Logging (skip in test environment)
@@ -82,6 +126,29 @@ export function createApp(): Application {
     app.use(
       pinoHttp({
         logger,
+        genReqId: () => requestContextStorage.getStore()?.requestId || crypto.randomUUID(),
+        customSuccessObject: (_req, _res, val) => {
+          const ctx = requestContextStorage.getStore();
+          return ctx
+            ? {
+                ...val,
+                requestId: ctx.requestId,
+                dbQueries: ctx.dbQueryCount,
+                dbDurationMs: Math.round(ctx.dbDurationMs * 10) / 10
+              }
+            : val;
+        },
+        customErrorObject: (_req, _res, _err, val) => {
+          const ctx = requestContextStorage.getStore();
+          return ctx
+            ? {
+                ...val,
+                requestId: ctx.requestId,
+                dbQueries: ctx.dbQueryCount,
+                dbDurationMs: Math.round(ctx.dbDurationMs * 10) / 10
+              }
+            : val;
+        },
         customLogLevel: (_req, res, error) => {
           if (error || res.statusCode >= 500) return 'error';
           if (res.statusCode >= 400) return 'warn';

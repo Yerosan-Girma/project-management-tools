@@ -65,19 +65,25 @@ export class ProjectsService {
     workspaceId: string,
     userId: string,
     status?: ProjectStatus,
-    priority?: PriorityLevel
+    priority?: PriorityLevel,
+    workspaceRole?: WorkspaceRole
   ) {
-    const wsMember = await prisma.workspaceMember.findUnique({
-      where: {
-        workspaceId_userId: { workspaceId, userId }
-      }
-    });
+    let resolvedRole = workspaceRole;
+    if (!resolvedRole) {
+      const wsMember = await prisma.workspaceMember.findUnique({
+        where: {
+          workspaceId_userId: { workspaceId, userId }
+        },
+        select: { role: true }
+      });
 
-    if (!wsMember) {
-      throw AppError.forbidden('You do not belong to this workspace.');
+      if (!wsMember) {
+        throw AppError.forbidden('You do not belong to this workspace.');
+      }
+      resolvedRole = wsMember.role as WorkspaceRole;
     }
 
-    const isGuest = wsMember.role === WorkspaceRole.GUEST;
+    const isGuest = resolvedRole === WorkspaceRole.GUEST;
 
     return this.projectsRepo.listWorkspaceProjects(
       workspaceId,
@@ -98,7 +104,7 @@ export class ProjectsService {
   }
 
   async updateProject(projectId: string, userId: string, input: UpdateProjectInput) {
-    const project = await this.projectsRepo.findById(projectId);
+    const project = await this.projectsRepo.findSummaryById(projectId);
     if (!project) {
       throw AppError.notFound('Project not found.');
     }
@@ -133,7 +139,7 @@ export class ProjectsService {
   }
 
   async archiveProject(projectId: string, userId: string) {
-    const project = await this.projectsRepo.findById(projectId);
+    const project = await this.projectsRepo.findSummaryById(projectId);
     if (!project) {
       throw AppError.notFound('Project not found.');
     }
@@ -157,9 +163,15 @@ export class ProjectsService {
 
   // Members
   async addProjectMember(projectId: string, operatorUserId: string, input: AddProjectMemberInput) {
-    const project = await this.projectsRepo.findById(projectId);
+    const [project, existing] = await Promise.all([
+      this.projectsRepo.findSummaryById(projectId),
+      this.projectsRepo.findMember(projectId, input.userId)
+    ]);
     if (!project) {
       throw AppError.notFound('Project not found.');
+    }
+    if (existing) {
+      throw AppError.conflict('User is already a member of this project.');
     }
 
     // Target user must belong to workspace first
@@ -169,43 +181,38 @@ export class ProjectsService {
           workspaceId: project.workspaceId,
           userId: input.userId
         }
-      }
+      },
+      select: { id: true }
     });
     if (!wsMember) {
       throw AppError.badRequest('User must be a member of the workspace before being added to a project.');
     }
 
-    const existing = await this.projectsRepo.findMember(projectId, input.userId);
-    if (existing) {
-      throw AppError.conflict('User is already a member of this project.');
-    }
-
     const member = await this.projectsRepo.addMember(projectId, input.userId, input.role as ProjectRole);
 
-    // Notify user
-    await prisma.notification.create({
-      data: {
-        recipientId: input.userId,
-        type: NotificationType.PROJECT_MEMBER_ADDED,
-        title: 'Added to Project',
-        message: `You were added to project "${project.name}" as ${input.role}.`,
-        resourceType: 'project',
-        resourceId: project.id
-      }
-    });
-
-    // Log activity
-    await prisma.activityLog.create({
-      data: {
-        actorId: operatorUserId,
-        workspaceId: project.workspaceId,
-        projectId: project.id,
-        resourceType: 'project',
-        resourceId: project.id,
-        action: 'PROJECT_MEMBER_ADDED',
-        metadata: { userId: input.userId, role: input.role }
-      }
-    });
+    await Promise.all([
+      prisma.notification.create({
+        data: {
+          recipientId: input.userId,
+          type: NotificationType.PROJECT_MEMBER_ADDED,
+          title: 'Added to Project',
+          message: `You were added to project "${project.name}" as ${input.role}.`,
+          resourceType: 'project',
+          resourceId: project.id
+        }
+      }),
+      prisma.activityLog.create({
+        data: {
+          actorId: operatorUserId,
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          resourceType: 'project',
+          resourceId: project.id,
+          action: 'PROJECT_MEMBER_ADDED',
+          metadata: { userId: input.userId, role: input.role }
+        }
+      })
+    ]);
 
     return member;
   }
@@ -216,7 +223,10 @@ export class ProjectsService {
     operatorUserId: string,
     input: UpdateProjectMemberRoleInput
   ) {
-    const member = await this.projectsRepo.findMember(projectId, targetUserId);
+    const [member, project] = await Promise.all([
+      this.projectsRepo.findMember(projectId, targetUserId),
+      this.projectsRepo.findSummaryById(projectId)
+    ]);
     if (!member) {
       throw AppError.notFound('Project member not found.');
     }
@@ -238,7 +248,6 @@ export class ProjectsService {
     const previousRole = member.role;
     const updated = await this.projectsRepo.updateMemberRole(projectId, targetUserId, input.role as ProjectRole);
 
-    const project = await this.projectsRepo.findById(projectId);
     if (project) {
       await prisma.activityLog.create({
         data: {
@@ -261,7 +270,10 @@ export class ProjectsService {
   }
 
   async removeProjectMember(projectId: string, targetUserId: string, operatorUserId: string) {
-    const member = await this.projectsRepo.findMember(projectId, targetUserId);
+    const [member, project] = await Promise.all([
+      this.projectsRepo.findMember(projectId, targetUserId),
+      this.projectsRepo.findSummaryById(projectId)
+    ]);
     if (!member) {
       throw AppError.notFound('Project member not found.');
     }
@@ -277,30 +289,30 @@ export class ProjectsService {
 
     await this.projectsRepo.removeMember(projectId, targetUserId);
 
-    const project = await this.projectsRepo.findById(projectId);
     if (project) {
-      await prisma.notification.create({
-        data: {
-          recipientId: targetUserId,
-          type: NotificationType.PROJECT_MEMBER_REMOVED,
-          title: 'Removed from Project',
-          message: `You were removed from project "${project.name}".`,
-          resourceType: 'project',
-          resourceId: project.id
-        }
-      });
-
-      await prisma.activityLog.create({
-        data: {
-          actorId: operatorUserId,
-          workspaceId: project.workspaceId,
-          projectId: project.id,
-          resourceType: 'project_member',
-          resourceId: targetUserId,
-          action: 'PROJECT_MEMBER_REMOVED',
-          metadata: { removedUserId: targetUserId }
-        }
-      });
+      await Promise.all([
+        prisma.notification.create({
+          data: {
+            recipientId: targetUserId,
+            type: NotificationType.PROJECT_MEMBER_REMOVED,
+            title: 'Removed from Project',
+            message: `You were removed from project "${project.name}".`,
+            resourceType: 'project',
+            resourceId: project.id
+          }
+        }),
+        prisma.activityLog.create({
+          data: {
+            actorId: operatorUserId,
+            workspaceId: project.workspaceId,
+            projectId: project.id,
+            resourceType: 'project_member',
+            resourceId: targetUserId,
+            action: 'PROJECT_MEMBER_REMOVED',
+            metadata: { removedUserId: targetUserId }
+          }
+        })
+      ]);
     }
 
     return true;
@@ -311,46 +323,47 @@ export class ProjectsService {
   }
 
   async getProjectOverview(projectId: string) {
-    const project = await this.projectsRepo.findById(projectId);
+    const [project, memberCount, columnRows] = await Promise.all([
+      this.projectsRepo.findSummaryById(projectId),
+      prisma.projectMember.count({ where: { projectId } }),
+      prisma.$queryRaw<
+        Array<{
+          columnId: string;
+          name: string;
+          isCompleted: boolean;
+          count: number;
+          overdueCount: number;
+        }>
+      >`
+        SELECT
+          bc.id AS "columnId",
+          bc.name AS "name",
+          bc."isCompletedColumn" AS "isCompleted",
+          COUNT(t.id)::int AS "count",
+          COUNT(*) FILTER (
+            WHERE bc."isCompletedColumn" = false
+              AND t."dueDate" IS NOT NULL
+              AND t."dueDate" < NOW()
+          )::int AS "overdueCount"
+        FROM "tasks" t
+        INNER JOIN "board_columns" bc ON bc.id = t."boardColumnId"
+        WHERE t."projectId" = ${projectId}::uuid
+          AND t."deletedAt" IS NULL
+          AND t."isArchived" = false
+        GROUP BY bc.id, bc.name, bc."isCompletedColumn"
+      `
+    ]);
     if (!project) {
       throw AppError.notFound('Project not found.');
     }
 
-    // Query task counts by column
-    const tasks = await prisma.task.findMany({
-      where: {
-        projectId,
-        deletedAt: null,
-        isArchived: false
-      },
-      include: {
-        column: { select: { id: true, name: true, isCompletedColumn: true } },
-        assignees: { select: { userId: true } }
-      }
-    });
-
-    const totalTasks = tasks.length;
-    const completedTasks = tasks.filter((t) => t.column.isCompletedColumn).length;
+    const totalTasks = columnRows.reduce((sum, row) => sum + Number(row.count), 0);
+    const completedTasks = columnRows
+      .filter((row) => row.isCompleted)
+      .reduce((sum, row) => sum + Number(row.count), 0);
     const pendingTasks = totalTasks - completedTasks;
     const completionPercentage = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
-
-    const overdueTasks = tasks.filter(
-      (t) => !t.column.isCompletedColumn && t.dueDate && new Date(t.dueDate) < new Date()
-    ).length;
-
-    // Tasks grouped by column
-    const columnStats: Record<string, { columnId: string; name: string; count: number; isCompleted: boolean }> = {};
-    for (const task of tasks) {
-      if (!columnStats[task.column.id]) {
-        columnStats[task.column.id] = {
-          columnId: task.column.id,
-          name: task.column.name,
-          count: 0,
-          isCompleted: task.column.isCompletedColumn
-        };
-      }
-      columnStats[task.column.id].count += 1;
-    }
+    const overdueTasks = columnRows.reduce((sum, row) => sum + Number(row.overdueCount), 0);
 
     return {
       projectId: project.id,
@@ -363,8 +376,13 @@ export class ProjectsService {
       pendingTasks,
       overdueTasks,
       completionPercentage,
-      columns: Object.values(columnStats),
-      memberCount: project.members.length
+      columns: columnRows.map((row) => ({
+        columnId: row.columnId,
+        name: row.name,
+        count: Number(row.count),
+        isCompleted: row.isCompleted
+      })),
+      memberCount
     };
   }
 }

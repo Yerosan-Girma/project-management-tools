@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   format,
   addMonths,
@@ -18,37 +19,36 @@ import {
   Calendar as CalendarIcon,
   Loader2,
 } from 'lucide-react';
-import { toast } from 'sonner';
 import { taskService } from '../../tasks/services/task.service';
 import { Task, PriorityLevel } from '../../../types/task.types';
+import { useAppBootstrap } from '../../system/hooks/use-bootstrap';
 import { Button } from '../../../components/ui/Button';
 import { TaskDetailModal } from '../../tasks/components/TaskDetailModal';
 
 export const CalendarPage: React.FC = () => {
   const [currentDate, setCurrentDate] = useState(new Date());
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const { isBootstrapping } = useAppBootstrap();
 
   // Modal
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
-  const loadTasks = useCallback(async () => {
-    try {
-      setIsLoading(true);
+  const { data: tasks = [], isLoading: isQueryLoading } = useQuery({
+    queryKey: ['my-tasks', 'all'],
+    queryFn: async () => {
       const res = await taskService.getMyTasks({ limit: 100 });
-      const list = Array.isArray(res) ? res : (res?.items || []);
-      setTasks(list);
-    } catch {
-      toast.error('Failed to load deadline calendar');
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+      return Array.isArray(res) ? res : (res?.items || []);
+    },
+    enabled: !isBootstrapping,
+    staleTime: 1000 * 30,
+    placeholderData: (prev) => prev,
+  });
+  const isLoading = isBootstrapping || isQueryLoading;
 
-  useEffect(() => {
-    loadTasks();
-  }, [loadTasks]);
+  const loadTasks = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['my-tasks'] });
+  }, [queryClient]);
 
   const nextMonth = () => setCurrentDate(addMonths(currentDate, 1));
   const prevMonth = () => setCurrentDate(subMonths(currentDate, 1));

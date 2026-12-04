@@ -16,16 +16,10 @@ export const notificationService = {
   },
 
   async getUnreadCount(): Promise<number> {
-    return queryClient.fetchQuery({
-      queryKey: ['unread-notifications-count'],
-      queryFn: async () => {
-        const response = await api.get<ApiResponse<{ unreadCount: number }>>(
-          '/notifications/unread-count'
-        );
-        return response.data.data.unreadCount;
-      },
-      staleTime: 1000 * 15, // 15 seconds
-    });
+    const response = await api.get<ApiResponse<{ unreadCount: number }>>(
+      '/notifications/unread-count'
+    );
+    return response.data.data.unreadCount;
   },
 
   async markAsRead(notificationId: string): Promise<Notification> {

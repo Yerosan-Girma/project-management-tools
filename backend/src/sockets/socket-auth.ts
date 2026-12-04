@@ -2,7 +2,11 @@ import { Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env';
 import { prisma } from '../config/database';
-import { JwtAccessTokenPayload } from '../middleware/authenticate';
+import {
+  JwtAccessTokenPayload,
+  readCachedUser,
+  rememberUser,
+} from '../middleware/authenticate';
 import { AuthenticatedUser } from '../types/express';
 import { UserStatus } from '../constants/status';
 
@@ -39,19 +43,25 @@ export async function socketAuthMiddleware(
       return next(new Error('Authentication error: Invalid or expired token'));
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.userId },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        avatarUrl: true,
-        platformRole: true,
-        status: true,
-        emailVerifiedAt: true,
-        deletedAt: true
-      }
-    });
+    const user =
+      readCachedUser(decoded.userId) ??
+      (await prisma.user.findUnique({
+        where: { id: decoded.userId },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          avatarUrl: true,
+          platformRole: true,
+          status: true,
+          emailVerifiedAt: true,
+          deletedAt: true
+        }
+      }));
+
+    if (user && !user.deletedAt && user.status === UserStatus.ACTIVE) {
+      rememberUser(user);
+    }
 
     if (!user || user.deletedAt || user.status !== UserStatus.ACTIVE) {
       return next(new Error('Authentication error: User inactive or not found'));

@@ -12,6 +12,8 @@ import {
   UpdateUserStatusInput,
 } from './users.schema';
 import { authorizationService } from '../authorization/authorization.service';
+import { invalidateAuthUserCache } from '../../middleware/authenticate';
+import { ARGON2_OPTIONS } from '../auth/auth.service';
 
 export class UsersService {
   constructor(private readonly usersRepo: UsersRepository = new UsersRepository()) {}
@@ -26,6 +28,7 @@ export class UsersService {
       ...(input.name !== undefined && { name: input.name }),
       ...(input.avatarUrl !== undefined && { avatarUrl: input.avatarUrl }),
     });
+    invalidateAuthUserCache(userId);
 
     return {
       id: updated.id,
@@ -50,11 +53,10 @@ export class UsersService {
       throw AppError.badRequest('Current password provided is incorrect.');
     }
 
-    const newHash = await argon2.hash(input.newPassword, {
-      type: argon2.argon2id,
-    });
+    const newHash = await argon2.hash(input.newPassword, ARGON2_OPTIONS);
 
     await this.usersRepo.update(userId, { passwordHash: newHash });
+    invalidateAuthUserCache(userId);
     return true;
   }
 
@@ -168,6 +170,7 @@ export class UsersService {
     }
 
     await this.usersRepo.deleteUser(targetUserId);
+    invalidateAuthUserCache(targetUserId);
 
     logger.info(`🗑️ User ${targetUser.email} deleted by Platform Admin ${operatorUserId}`);
     return true;
@@ -211,6 +214,7 @@ export class UsersService {
     const updated = await this.usersRepo.update(targetUserId, {
       platformRole: input.platformRole as any,
     });
+    invalidateAuthUserCache(targetUserId);
 
     // Record persistent audit log
     const actorWorkspace = await prisma.workspaceMember.findFirst({
@@ -263,6 +267,7 @@ export class UsersService {
     const updated = await this.usersRepo.update(targetUserId, {
       status: input.status as any,
     });
+    invalidateAuthUserCache(targetUserId);
 
     const actorWorkspace = await prisma.workspaceMember.findFirst({
       where: { userId: operatorUserId },

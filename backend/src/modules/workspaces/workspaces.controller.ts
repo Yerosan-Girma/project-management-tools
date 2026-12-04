@@ -20,7 +20,8 @@ export class WorkspacesController {
   getDetails = async (req: Request, res: Response): Promise<void> => {
     const workspace = await this.workspacesService.getWorkspaceDetails(
       req.params.workspaceId,
-      req.user!.id
+      req.user!.id,
+      req.user?.role
     );
     ApiResponse.success(res, 'Workspace details retrieved successfully.', workspace);
   };
@@ -61,7 +62,8 @@ export class WorkspacesController {
       req.params.workspaceId,
       req.params.memberId,
       req.body,
-      req.user!.id
+      req.user!.id,
+      req.user?.role
     );
     ApiResponse.success(res, 'Member role updated successfully.', updated);
   };
@@ -70,7 +72,8 @@ export class WorkspacesController {
     await this.workspacesService.removeMember(
       req.params.workspaceId,
       req.params.memberId,
-      req.user!.id
+      req.user!.id,
+      req.user?.role
     );
     ApiResponse.success(res, 'Member removed from workspace successfully.');
   };

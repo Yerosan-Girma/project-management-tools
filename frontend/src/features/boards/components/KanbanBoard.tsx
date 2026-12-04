@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useCallback, useMemo, lazy, Suspense } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   DndContext,
   DragOverlay,
@@ -21,11 +22,16 @@ import { Task } from '../../../types/task.types';
 import { ProjectMember } from '../../../types/project.types';
 import { KanbanColumn } from './KanbanColumn';
 import { TaskCard } from './TaskCard';
-import { CreateTaskModal } from '../../tasks/components/CreateTaskModal';
-import { TaskDetailModal } from '../../tasks/components/TaskDetailModal';
 import { Modal } from '../../../components/ui/Modal';
 import { Input } from '../../../components/ui/Input';
 import { Button } from '../../../components/ui/Button';
+
+const CreateTaskModal = lazy(() =>
+  import('../../tasks/components/CreateTaskModal').then((m) => ({ default: m.CreateTaskModal }))
+);
+const TaskDetailModal = lazy(() =>
+  import('../../tasks/components/TaskDetailModal').then((m) => ({ default: m.TaskDetailModal }))
+);
 
 export interface KanbanBoardProps {
   projectId: string;
@@ -42,11 +48,8 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   projectMembers = [],
   isReadOnly = false,
 }) => {
-  const [board, setBoard] = useState<Board | null>(null);
-  const [columns, setColumns] = useState<BoardColumn[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
+  const queryClient = useQueryClient();
   const [activeTask, setActiveTask] = useState<Task | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
 
   // Modals state
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -60,7 +63,6 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   const [columnName, setColumnName] = useState('');
   const [columnColor, setColumnColor] = useState('#6366f1');
   const [columnLimit, setColumnLimit] = useState<number | undefined>();
-  const initialBoards = useRef(projectBoards);
 
   // DND Sensors with 5px distance constraint to prevent accidental drags on clicks
   const sensors = useSensors(
@@ -72,36 +74,38 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
     useSensor(KeyboardSensor)
   );
 
-  const loadBoardData = useCallback(async () => {
-    try {
-      setIsLoading(true);
-      const [boardsData, tasksData] = await Promise.all([
-        initialBoards.current
-          ? Promise.resolve(initialBoards.current)
-          : boardService.getProjectBoards(projectId),
-        taskService.getProjectTasks(projectId),
-      ]);
-      initialBoards.current = undefined;
+  const boardsQuery = useQuery({
+    queryKey: ['project-boards', projectId],
+    queryFn: () => boardService.getProjectBoards(projectId),
+    initialData: projectBoards,
+    staleTime: 1000 * 60 * 5,
+  });
 
-      const primaryBoard = boardsData[0] || null;
-      setBoard(primaryBoard);
-      if (primaryBoard) {
-        setColumns([...(primaryBoard.columns || [])].sort((a, b) => a.position - b.position));
-      }
-      const safeTasksList: Task[] = Array.isArray(tasksData)
-        ? tasksData
-        : (tasksData as any)?.items || [];
-      setTasks(safeTasksList.sort((a, b) => a.position - b.position));
-    } catch {
-      toast.error('Failed to load board tasks');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [projectId]);
+  const tasksQuery = useQuery({
+    queryKey: ['project-tasks', projectId],
+    queryFn: () => taskService.getProjectTasks(projectId),
+    staleTime: 1000 * 30,
+  });
 
-  useEffect(() => {
-    loadBoardData();
-  }, [loadBoardData]);
+  const boardsData = boardsQuery.data ?? [];
+  const board = boardsData[0] ?? null;
+  const columns = useMemo(
+    () => [...(board?.columns || [])].sort((a, b) => a.position - b.position),
+    [board?.columns]
+  );
+  const tasks = useMemo(() => {
+    const list = tasksQuery.data ?? [];
+    return [...list].sort((a, b) => a.position - b.position);
+  }, [tasksQuery.data]);
+  const isLoading = (!board && boardsQuery.isLoading) || (tasks.length === 0 && tasksQuery.isLoading);
+
+  const loadBoardData = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['project-boards', projectId] });
+    queryClient.invalidateQueries({ queryKey: ['project-tasks', projectId] });
+    queryClient.invalidateQueries({ queryKey: ['project-overview', projectId] });
+    queryClient.invalidateQueries({ queryKey: ['my-tasks'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
+  }, [queryClient, projectId]);
 
   // Tasks mapped by column ID
   const tasksByColumn = useMemo(() => {
@@ -149,8 +153,8 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
     if (!targetColumnId) return;
 
     if (activeTaskItem.boardColumnId !== targetColumnId) {
-      // Optimistically move task to target column
-      setTasks((prevTasks) =>
+      // Optimistically move task to target column in shared query cache
+      queryClient.setQueryData<Task[]>(['project-tasks', projectId], (prevTasks = []) =>
         prevTasks.map((t) =>
           t.id === activeId ? { ...t, boardColumnId: targetColumnId } : t
         )
@@ -187,7 +191,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
       if (activeIdx !== -1 && overIdx !== -1) {
         newIndex = overIdx;
         const reordered = arrayMove(columnTasks, activeIdx, overIdx);
-        setTasks((prev) => [
+        queryClient.setQueryData<Task[]>(['project-tasks', projectId], (prev = []) => [
           ...prev.filter((t) => t.boardColumnId !== targetColumnId),
           ...reordered,
         ]);
@@ -196,6 +200,9 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
 
     try {
       await taskService.moveTask(activeId, targetColumnId, newIndex);
+      queryClient.invalidateQueries({ queryKey: ['project-overview', projectId] });
+      queryClient.invalidateQueries({ queryKey: ['my-tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
     } catch {
       toast.error('Failed to update task position. Reverting...');
       loadBoardData();
@@ -230,7 +237,13 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
           color: columnColor,
           taskLimit: columnLimit || null,
         });
-        setColumns((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+        queryClient.setQueryData<Board[]>(['project-boards', projectId], (prev = []) =>
+          prev.map((b) =>
+            b.id === board.id
+              ? { ...b, columns: (b.columns || []).map((c) => (c.id === updated.id ? updated : c)) }
+              : b
+          )
+        );
         toast.success('Column updated');
       } else {
         const newCol = await boardService.createColumn({
@@ -240,7 +253,13 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
           taskLimit: columnLimit || null,
           position: columns.length,
         });
-        setColumns((prev) => [...prev, newCol]);
+        queryClient.setQueryData<Board[]>(['project-boards', projectId], (prev = []) =>
+          prev.map((b) =>
+            b.id === board.id
+              ? { ...b, columns: [...(b.columns || []), newCol] }
+              : b
+          )
+        );
         toast.success(`Column "${newCol.name}" added`);
       }
       setIsColumnModalOpen(false);
@@ -359,31 +378,36 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
         </DragOverlay>
       </DndContext>
 
-      {/* Create Task Modal */}
-      <CreateTaskModal
-        isOpen={isCreateTaskOpen}
-        onClose={() => setIsCreateTaskOpen(false)}
-        projectId={projectId}
-        columns={columns}
-        defaultColumnId={createTaskColumnId}
-        projectMembers={projectMembers}
-        onCreated={loadBoardData}
-      />
+      {/* Create & Detail Modals (lazy-loaded on demand) */}
+      <Suspense fallback={null}>
+        {isCreateTaskOpen && (
+          <CreateTaskModal
+            isOpen={isCreateTaskOpen}
+            onClose={() => setIsCreateTaskOpen(false)}
+            projectId={projectId}
+            columns={columns}
+            defaultColumnId={createTaskColumnId}
+            projectMembers={projectMembers}
+            onCreated={loadBoardData}
+          />
+        )}
 
-      {/* Task Detail Modal */}
-      <TaskDetailModal
-        taskId={selectedTaskId}
-        isOpen={isTaskDetailOpen}
-        onClose={() => {
-          setIsTaskDetailOpen(false);
-          setSelectedTaskId(null);
-        }}
-        columns={columns}
-        projectMembers={projectMembers}
-        onTaskUpdated={loadBoardData}
-        onTaskDeleted={loadBoardData}
-        isReadOnly={isReadOnly}
-      />
+        {isTaskDetailOpen && (
+          <TaskDetailModal
+            taskId={selectedTaskId}
+            isOpen={isTaskDetailOpen}
+            onClose={() => {
+              setIsTaskDetailOpen(false);
+              setSelectedTaskId(null);
+            }}
+            columns={columns}
+            projectMembers={projectMembers}
+            onTaskUpdated={loadBoardData}
+            onTaskDeleted={loadBoardData}
+            isReadOnly={isReadOnly}
+          />
+        )}
+      </Suspense>
 
       {/* Add / Edit Column Modal */}
       <Modal

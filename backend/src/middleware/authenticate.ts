@@ -15,6 +15,42 @@ export interface JwtAccessTokenPayload {
   exp?: number;
 }
 
+export type CachedAuthUser = {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  platformRole: string;
+  status: string;
+  emailVerifiedAt: Date | null;
+  deletedAt: Date | null;
+};
+
+const AUTH_CACHE_TTL_MS = 20_000;
+const authUserCache = new Map<string, { expiresAt: number; user: CachedAuthUser }>();
+
+export function readCachedUser(userId: string): CachedAuthUser | null {
+  const hit = authUserCache.get(userId);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    authUserCache.delete(userId);
+    return null;
+  }
+  return hit.user;
+}
+
+export function rememberUser(user: CachedAuthUser): void {
+  if (authUserCache.size > 500) {
+    const oldest = authUserCache.keys().next().value;
+    if (oldest) authUserCache.delete(oldest);
+  }
+  authUserCache.set(user.id, { expiresAt: Date.now() + AUTH_CACHE_TTL_MS, user });
+}
+
+export function invalidateAuthUserCache(userId: string): void {
+  authUserCache.delete(userId);
+}
+
 export async function authenticate(
   req: Request,
   _res: Response,
@@ -52,20 +88,27 @@ export async function authenticate(
       throw new AppError('Invalid access token payload.', 401, ErrorCode.INVALID_TOKEN);
     }
 
-    // Check User in database
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        avatarUrl: true,
-        platformRole: true,
-        status: true,
-        emailVerifiedAt: true,
-        deletedAt: true
-      }
-    });
+    // Every API call used to wait on a user lookup in Neon (Ohio) from Render (Oregon).
+    // A 20s cache removes that round trip from repeat requests in the same page load.
+    const user =
+      readCachedUser(userId) ??
+      (await prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          avatarUrl: true,
+          platformRole: true,
+          status: true,
+          emailVerifiedAt: true,
+          deletedAt: true
+        }
+      }));
+
+    if (user && !user.deletedAt && user.status === UserStatus.ACTIVE) {
+      rememberUser(user);
+    }
 
     if (!user || user.deletedAt) {
       throw AppError.unauthenticated('User account no longer exists.');

@@ -5,6 +5,7 @@ export class ActivitiesRepository {
     const [total, items] = await Promise.all([
       prisma.activityLog.count({ where: { workspaceId } }),
       prisma.activityLog.findMany({
+        relationLoadStrategy: 'join',
         where: { workspaceId },
         include: {
           actor: { select: { id: true, name: true, email: true, avatarUrl: true } },
@@ -23,6 +24,7 @@ export class ActivitiesRepository {
     const [total, items] = await Promise.all([
       prisma.activityLog.count({ where: { projectId } }),
       prisma.activityLog.findMany({
+        relationLoadStrategy: 'join',
         where: { projectId },
         include: {
           actor: { select: { id: true, name: true, email: true, avatarUrl: true } }

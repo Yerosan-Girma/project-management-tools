@@ -66,17 +66,19 @@ export class WorkspacesService {
     }));
   }
 
-  async getWorkspaceDetails(workspaceId: string, userId: string) {
-    const workspace = await this.workspacesRepo.findById(workspaceId);
+  async getWorkspaceDetails(workspaceId: string, userId: string, platformRole?: string) {
+    const [workspace, userRecord] = await Promise.all([
+      this.workspacesRepo.findById(workspaceId),
+      platformRole === undefined
+        ? prisma.user.findUnique({ where: { id: userId }, select: { platformRole: true } })
+        : Promise.resolve(null),
+    ]);
     if (!workspace) {
       throw AppError.notFound('Workspace not found.');
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { platformRole: true },
-    });
-    const isPlatformAdmin = user?.platformRole === PlatformRole.PLATFORM_ADMIN;
+    const isPlatformAdmin =
+      (platformRole ?? userRecord?.platformRole) === PlatformRole.PLATFORM_ADMIN;
 
     const currentMember = workspace.members.find((m) => m.userId === userId);
     if (!currentMember && !isPlatformAdmin) {
@@ -160,17 +162,22 @@ export class WorkspacesService {
     workspaceId: string,
     targetUserId: string,
     input: UpdateMemberRoleInput,
-    operatorUserId: string
+    operatorUserId: string,
+    operatorPlatformRole?: string
   ) {
-    const member = await this.workspacesRepo.findMember(workspaceId, targetUserId);
+    const [member, operatorMember, operatorUser] = await Promise.all([
+      this.workspacesRepo.findMember(workspaceId, targetUserId),
+      this.workspacesRepo.findMember(workspaceId, operatorUserId),
+      operatorPlatformRole === undefined
+        ? prisma.user.findUnique({ where: { id: operatorUserId }, select: { platformRole: true } })
+        : Promise.resolve(null),
+    ]);
     if (!member) {
       throw AppError.notFound('Workspace member not found.');
     }
 
-    // Resolve operator role
-    const operatorMember = await this.workspacesRepo.findMember(workspaceId, operatorUserId);
-    const operatorUser = await prisma.user.findUnique({ where: { id: operatorUserId } });
-    const isPlatformAdmin = operatorUser?.platformRole === PlatformRole.PLATFORM_ADMIN;
+    const isPlatformAdmin =
+      (operatorPlatformRole ?? operatorUser?.platformRole) === PlatformRole.PLATFORM_ADMIN;
     const operatorRole = operatorMember?.role as WorkspaceRole;
 
     authorizationService.canAssignWorkspaceRole({
@@ -206,16 +213,25 @@ export class WorkspacesService {
     return updated;
   }
 
-  async removeMember(workspaceId: string, targetUserId: string, operatorUserId: string) {
-    const member = await this.workspacesRepo.findMember(workspaceId, targetUserId);
+  async removeMember(
+    workspaceId: string,
+    targetUserId: string,
+    operatorUserId: string,
+    operatorPlatformRole?: string
+  ) {
+    const [member, operatorMember, operatorUser] = await Promise.all([
+      this.workspacesRepo.findMember(workspaceId, targetUserId),
+      this.workspacesRepo.findMember(workspaceId, operatorUserId),
+      operatorPlatformRole === undefined
+        ? prisma.user.findUnique({ where: { id: operatorUserId }, select: { platformRole: true } })
+        : Promise.resolve(null),
+    ]);
     if (!member) {
       throw AppError.notFound('Workspace member not found.');
     }
 
-    // Resolve operator role
-    const operatorMember = await this.workspacesRepo.findMember(workspaceId, operatorUserId);
-    const operatorUser = await prisma.user.findUnique({ where: { id: operatorUserId } });
-    const isPlatformAdmin = operatorUser?.platformRole === PlatformRole.PLATFORM_ADMIN;
+    const isPlatformAdmin =
+      (operatorPlatformRole ?? operatorUser?.platformRole) === PlatformRole.PLATFORM_ADMIN;
     const operatorRole = operatorMember?.role as WorkspaceRole;
 
     authorizationService.canRemoveWorkspaceMember({

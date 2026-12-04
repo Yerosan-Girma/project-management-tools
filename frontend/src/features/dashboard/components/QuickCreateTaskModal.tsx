@@ -51,7 +51,12 @@ export const QuickCreateTaskModal: React.FC<QuickCreateTaskModalProps> = ({
     const fetchColumns = async () => {
       try {
         setIsLoadingColumns(true);
-        const boards = await boardService.getProjectBoards(selectedProjectId);
+        const { queryClient } = await import('../../../app/query-client');
+        const boards = await queryClient.fetchQuery({
+          queryKey: ['project-boards', selectedProjectId],
+          queryFn: () => boardService.getProjectBoards(selectedProjectId),
+          staleTime: 1000 * 60 * 5,
+        });
         if (!isMounted) return;
 
         if (boards.length > 0 && boards[0].columns && boards[0].columns.length > 0) {

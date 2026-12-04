@@ -100,13 +100,15 @@ export function requireWorkspaceRole(minRole: WorkspaceRole = WorkspaceRole.GUES
       }
 
       const member = await prisma.workspaceMember.findUnique({
+        relationLoadStrategy: 'join',
         where: {
           workspaceId_userId: {
             workspaceId,
             userId: req.user.id,
           },
         },
-        include: {
+        select: {
+          role: true,
           workspace: {
             select: {
               id: true,
@@ -236,15 +238,22 @@ export function requireProjectRole(minRole: ProjectRole = ProjectRole.VIEWER) {
       }
 
       const project = await prisma.project.findUnique({
+        relationLoadStrategy: 'join',
         where: { id: projectId },
-        include: {
+        select: {
+          id: true,
+          workspaceId: true,
+          deletedAt: true,
           members: {
             where: { userId: req.user.id },
+            select: { role: true },
           },
           workspace: {
-            include: {
+            select: {
+              deletedAt: true,
               members: {
                 where: { userId: req.user.id },
+                select: { role: true },
               },
             },
           },
@@ -517,8 +526,10 @@ export function requireColumnPermission(permission: ProjectPermission, sourceKey
       }
 
       const column = await prisma.boardColumn.findUnique({
+        relationLoadStrategy: 'join',
         where: { id: columnId },
-        include: {
+        select: {
+          id: true,
           board: { select: { projectId: true } },
         },
       });

@@ -3,8 +3,27 @@ import { prisma } from '../../config/database';
 import { env } from '../../config/env';
 import { getEmailTransporter } from '../../config/email';
 import { ApiResponse } from '../../utils/api-response';
+import { BootstrapService } from './bootstrap.service';
+import { getMetricsSnapshot } from '../../utils/metrics';
 
 export class SystemController {
+  constructor(private readonly bootstrapService: BootstrapService = new BootstrapService()) {}
+
+  metrics = async (_req: Request, res: Response): Promise<void> => {
+    ApiResponse.success(res, 'Performance metrics snapshot.', getMetricsSnapshot());
+  };
+
+  bootstrap = async (req: Request, res: Response): Promise<void> => {
+    const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : undefined;
+    const data = await this.bootstrapService.load(
+      req.user!.id,
+      req.user!.email,
+      req.user!.role,
+      workspaceId
+    );
+    ApiResponse.success(res, 'Application bootstrap loaded.', data);
+  };
+
   health = async (req: Request, res: Response): Promise<void> => {
     try {
       // Check database

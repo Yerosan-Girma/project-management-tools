@@ -33,6 +33,7 @@ export class BoardsRepository {
 
   async findById(id: string) {
     return prisma.board.findUnique({
+      relationLoadStrategy: 'join',
       where: { id },
       include: {
         project: {
@@ -52,6 +53,7 @@ export class BoardsRepository {
 
   async listProjectBoards(projectId: string) {
     return prisma.board.findMany({
+      relationLoadStrategy: 'join',
       where: {
         projectId,
         isArchived: false

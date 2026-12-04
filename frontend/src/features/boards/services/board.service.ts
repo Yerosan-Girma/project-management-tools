@@ -22,25 +22,13 @@ export interface UpdateColumnInput {
 
 export const boardService = {
   async getProjectBoards(projectId: string): Promise<Board[]> {
-    return queryClient.fetchQuery({
-      queryKey: ['project-boards', projectId],
-      queryFn: async () => {
-        const response = await api.get<ApiResponse<Board[]>>(`/boards/project/${projectId}`);
-        return response.data.data;
-      },
-      staleTime: 1000 * 60 * 5, // 5 minutes fresh in cache
-    });
+    const response = await api.get<ApiResponse<Board[]>>(`/boards/project/${projectId}`);
+    return response.data.data;
   },
 
   async getBoard(boardId: string): Promise<Board> {
-    return queryClient.fetchQuery({
-      queryKey: ['board', boardId],
-      queryFn: async () => {
-        const response = await api.get<ApiResponse<Board>>(`/boards/${boardId}`);
-        return response.data.data;
-      },
-      staleTime: 1000 * 30, // 30 seconds
-    });
+    const response = await api.get<ApiResponse<Board>>(`/boards/${boardId}`);
+    return response.data.data;
   },
 
   async createBoard(data: { projectId: string; name: string; description?: string }): Promise<Board> {

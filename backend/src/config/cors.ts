@@ -35,7 +35,8 @@ export const corsOptions: CorsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin', 'X-Request-Id'],
+  exposedHeaders: ['Server-Timing', 'X-Request-Id'],
   maxAge: 86400 // Cache preflight OPTIONS response for 24 hours to eliminate preflight latency
 };
 

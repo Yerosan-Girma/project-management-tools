@@ -5,6 +5,40 @@ import { authService } from '../services/auth.service';
 import { useAuthStore } from '../../../stores/auth-store';
 import { getErrorMessage } from '../../../utils/error';
 
+let googleGsiPromise: Promise<void> | null = null;
+
+function ensureGoogleGsiLoaded(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  if ((window as any).google?.accounts?.id) return Promise.resolve();
+  if (googleGsiPromise) return googleGsiPromise;
+
+  googleGsiPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('Failed to load Google GSI')), {
+        once: true,
+      });
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      googleGsiPromise = null;
+      reject(new Error('Failed to load Google GSI'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return googleGsiPromise;
+}
+
 interface GoogleLoginButtonProps {
   inviteToken?: string;
   from?: string;
@@ -27,9 +61,12 @@ export const GoogleLoginButton: React.FC<GoogleLoginButtonProps> = ({
   const clientId = clientIdMatch ? clientIdMatch[1].trim() : rawClientId.trim().replace(/^["']|["']$/g, '');
 
   useEffect(() => {
-    // Check if Google Identity Services SDK is loaded
-    if (typeof window !== 'undefined' && (window as any).google?.accounts?.id && clientId) {
-      try {
+    let active = true;
+    if (!clientId || typeof window === 'undefined') return;
+
+    ensureGoogleGsiLoaded()
+      .then(() => {
+        if (!active || !(window as any).google?.accounts?.id) return;
         (window as any).google.accounts.id.initialize({
           client_id: clientId,
           callback: async (response: { credential?: string }) => {
@@ -51,14 +88,24 @@ export const GoogleLoginButton: React.FC<GoogleLoginButtonProps> = ({
             }
           },
         });
-      } catch (e) {
-        // Non-blocking initialization
-      }
-    }
+      })
+      .catch(() => {
+        // Non-blocking fallback to redirect OAuth
+      });
+
+    return () => {
+      active = false;
+    };
   }, [clientId, inviteToken, from, navigate, setAuth]);
 
-  const handleGoogleClick = () => {
+  const handleGoogleClick = async () => {
     setLoading(true);
+
+    try {
+      await ensureGoogleGsiLoaded();
+    } catch {
+      // Fall back to direct OAuth redirect below
+    }
 
     // If Google Identity prompt is available, try it first
     if ((window as any).google?.accounts?.id) {

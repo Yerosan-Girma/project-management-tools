@@ -47,6 +47,7 @@ export class WorkspacesRepository {
 
   async findById(id: string): Promise<(Workspace & { members: WorkspaceMember[] }) | null> {
     return prisma.workspace.findFirst({
+      relationLoadStrategy: 'join',
       where: { id, deletedAt: null },
       include: {
         members: {
@@ -82,6 +83,7 @@ export class WorkspacesRepository {
     }
 
     const workspaces = await prisma.workspace.findMany({
+      relationLoadStrategy: 'join',
       where: whereClause,
       include: {
         members: {
@@ -144,6 +146,7 @@ export class WorkspacesRepository {
     const [total, items] = await Promise.all([
       prisma.workspaceMember.count({ where: whereClause }),
       prisma.workspaceMember.findMany({
+        relationLoadStrategy: 'join',
         where: whereClause,
         include: {
           user: {

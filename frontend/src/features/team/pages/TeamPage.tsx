@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, lazy, Suspense } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Users,
   UserPlus,
@@ -18,23 +19,25 @@ import { useAuthStore } from '../../../stores/auth-store';
 import { useWorkspaceStore } from '../../../stores/workspace-store';
 import { workspaceService } from '../../workspaces/services/workspace.service';
 import { projectService } from '../../projects/services/project.service';
+import { useAppBootstrap } from '../../system/hooks/use-bootstrap';
 import { WorkspaceMember, WorkspaceInvitation, WorkspaceRole } from '../../../types/workspace.types';
-import { Project } from '../../../types/project.types';
 import { Button } from '../../../components/ui/Button';
 import { Input } from '../../../components/ui/Input';
 import { Avatar } from '../../../components/ui/Avatar';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { Modal } from '../../../components/ui/Modal';
-import { InviteMemberModal } from '../../workspaces/components/InviteMemberModal';
+
+const InviteMemberModal = lazy(() =>
+  import('../../workspaces/components/InviteMemberModal').then((m) => ({
+    default: m.InviteMemberModal,
+  }))
+);
 
 export const TeamPage: React.FC = () => {
   const { user } = useAuthStore();
   const { currentWorkspace } = useWorkspaceStore();
-
-  const [members, setMembers] = useState<WorkspaceMember[]>([]);
-  const [invitations, setInvitations] = useState<WorkspaceInvitation[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const { isBootstrapping } = useAppBootstrap();
 
   // Tabs & Filters
   const [activeTab, setActiveTab] = useState<'members' | 'invitations' | 'roles'>('members');
@@ -46,6 +49,36 @@ export const TeamPage: React.FC = () => {
   const [removeMemberTarget, setRemoveMemberTarget] = useState<WorkspaceMember | null>(null);
   const [isRemoving, setIsRemoving] = useState(false);
 
+  const wsId = currentWorkspace?.id;
+  const membersQuery = useQuery({
+    queryKey: ['workspace-members', wsId],
+    queryFn: () => workspaceService.getMembers(wsId!),
+    enabled: Boolean(wsId && !isBootstrapping),
+    staleTime: 1000 * 60,
+  });
+
+  const projectsQuery = useQuery({
+    queryKey: ['workspace-projects', wsId],
+    queryFn: () => projectService.getWorkspaceProjects(wsId!),
+    enabled: Boolean(wsId && !isBootstrapping),
+    staleTime: 1000 * 30,
+  });
+
+  const invitationsQuery = useQuery({
+    queryKey: ['workspace-invitations', wsId],
+    queryFn: () => workspaceService.getInvitations(wsId!),
+    enabled: Boolean(wsId && activeTab === 'invitations' && !isBootstrapping),
+    staleTime: 1000 * 30,
+  });
+
+  const members = useMemo(
+    () => membersQuery.data?.items ?? (Array.isArray(membersQuery.data) ? (membersQuery.data as unknown as WorkspaceMember[]) : []),
+    [membersQuery.data]
+  );
+  const projects = projectsQuery.data ?? [];
+  const invitations = invitationsQuery.data ?? [];
+  const isLoading = Boolean(wsId && (isBootstrapping || (!membersQuery.data && membersQuery.isLoading)));
+
   // Check if current user is owner or admin in this workspace
   const isOwnerOrAdmin = useMemo(() => {
     if (user?.platformRole === 'PLATFORM_ADMIN') return true;
@@ -54,34 +87,12 @@ export const TeamPage: React.FC = () => {
     return currentMember?.role === 'ADMIN' || currentMember?.role === 'OWNER';
   }, [user, currentWorkspace, members]);
 
-  // Load team data
-  const loadTeamData = useCallback(async () => {
-    if (!currentWorkspace?.id) {
-      setIsLoading(false);
-      return;
-    }
-    try {
-      setIsLoading(true);
-      const [membersData, invitesData, projData] = await Promise.all([
-        workspaceService.getMembers(currentWorkspace.id),
-        workspaceService.getInvitations(currentWorkspace.id).catch(() => []),
-        projectService.getWorkspaceProjects(currentWorkspace.id).catch(() => []),
-      ]);
-
-      const parsedMembers = membersData.items || (Array.isArray(membersData) ? membersData : []);
-      setMembers(parsedMembers);
-      setInvitations(Array.isArray(invitesData) ? invitesData : []);
-      setProjects(projData);
-    } catch {
-      toast.error('Failed to load workspace team members');
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentWorkspace?.id]);
-
-  useEffect(() => {
-    loadTeamData();
-  }, [loadTeamData]);
+  const loadTeamData = useCallback(() => {
+    if (!wsId) return;
+    queryClient.invalidateQueries({ queryKey: ['workspace-members', wsId] });
+    queryClient.invalidateQueries({ queryKey: ['workspace-invitations', wsId] });
+    queryClient.invalidateQueries({ queryKey: ['workspace-projects', wsId] });
+  }, [queryClient, wsId]);
 
   // Count projects a user is enrolled in
   const getUserProjectCount = useCallback(
@@ -97,8 +108,17 @@ export const TeamPage: React.FC = () => {
     try {
       await workspaceService.updateMemberRole(currentWorkspace.id, targetUserId, newRole);
       toast.success('Member role updated successfully');
-      setMembers((prev) =>
-        prev.map((m) => (m.userId === targetUserId ? { ...m, role: newRole } : m))
+      queryClient.setQueryData<{ items: WorkspaceMember[]; total: number }>(
+        ['workspace-members', currentWorkspace.id],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((m) =>
+                  m.userId === targetUserId ? { ...m, role: newRole } : m
+                ),
+              }
+            : prev
       );
     } catch (err: unknown) {
       const msg =
@@ -115,7 +135,16 @@ export const TeamPage: React.FC = () => {
       setIsRemoving(true);
       await workspaceService.removeMember(currentWorkspace.id, removeMemberTarget.userId);
       toast.success(`Removed ${removeMemberTarget.user.name} from workspace`);
-      setMembers((prev) => prev.filter((m) => m.userId !== removeMemberTarget.userId));
+      queryClient.setQueryData<{ items: WorkspaceMember[]; total: number }>(
+        ['workspace-members', currentWorkspace.id],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.filter((m) => m.userId !== removeMemberTarget.userId),
+              }
+            : prev
+      );
       setRemoveMemberTarget(null);
     } catch (err: unknown) {
       const msg =
@@ -133,7 +162,10 @@ export const TeamPage: React.FC = () => {
     try {
       await workspaceService.cancelInvitation(currentWorkspace.id, invitationId);
       toast.success('Invitation revoked');
-      setInvitations((prev) => prev.filter((i) => i.id !== invitationId));
+      queryClient.setQueryData<WorkspaceInvitation[]>(
+        ['workspace-invitations', currentWorkspace.id],
+        (prev = []) => prev.filter((i) => i.id !== invitationId)
+      );
     } catch {
       toast.error('Failed to cancel invitation');
     }
@@ -156,8 +188,9 @@ export const TeamPage: React.FC = () => {
           description: 'The email could not be sent. Copy and share the refreshed invitation link.',
         });
       }
-      setInvitations((prev) =>
-        prev.map((i) => (i.id === invitationId ? updated : i))
+      queryClient.setQueryData<WorkspaceInvitation[]>(
+        ['workspace-invitations', currentWorkspace.id],
+        (prev = []) => prev.map((i) => (i.id === invitationId ? updated : i))
       );
     } catch (err: unknown) {
       const msg =
@@ -576,14 +609,16 @@ export const TeamPage: React.FC = () => {
         </div>
       )}
 
-      {/* Invite Member Modal */}
-      {currentWorkspace && (
-        <InviteMemberModal
-          isOpen={isInviteOpen}
-          onClose={() => setIsInviteOpen(false)}
-          workspaceId={currentWorkspace.id}
-          onInvited={loadTeamData}
-        />
+      {/* Invite Member Modal (lazy-loaded on demand) */}
+      {currentWorkspace && isInviteOpen && (
+        <Suspense fallback={null}>
+          <InviteMemberModal
+            isOpen={isInviteOpen}
+            onClose={() => setIsInviteOpen(false)}
+            workspaceId={currentWorkspace.id}
+            onInvited={loadTeamData}
+          />
+        </Suspense>
       )}
 
       {/* Remove Member Confirmation Modal */}

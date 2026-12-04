@@ -845,6 +845,7 @@ export class InvitationsService {
 
   async getMyPendingInvitations(userEmail: string) {
     return prisma.workspaceInvitation.findMany({
+      relationLoadStrategy: 'join',
       where: {
         email: { equals: userEmail.toLowerCase(), mode: 'insensitive' },
         status: InvitationStatus.PENDING,

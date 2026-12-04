@@ -20,6 +20,7 @@ export class CommentsRepository {
 
   async findById(id: string) {
     return prisma.comment.findFirst({
+      relationLoadStrategy: 'join',
       where: { id, deletedAt: null },
       include: {
         task: {
@@ -36,6 +37,7 @@ export class CommentsRepository {
 
   async listTaskComments(taskId: string) {
     return prisma.comment.findMany({
+      relationLoadStrategy: 'join',
       where: {
         taskId,
         deletedAt: null

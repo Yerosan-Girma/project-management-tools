@@ -42,28 +42,18 @@ export const projectService = {
     workspaceId: string,
     params?: { status?: ProjectStatus; priority?: PriorityLevel }
   ): Promise<Project[]> {
-    return queryClient.fetchQuery({
-      queryKey: ['workspace-projects', workspaceId, params],
-      queryFn: async () => {
-        const response = await api.get<ApiResponse<Project[]>>(
-          `/projects/workspace/${workspaceId}`,
-          { params }
-        );
-        return response.data.data;
-      },
-      staleTime: 1000 * 30, // 30 seconds
-    });
+    const cleanParams =
+      params && (params.status || params.priority) ? params : undefined;
+    const response = await api.get<ApiResponse<Project[]>>(
+      `/projects/workspace/${workspaceId}`,
+      { params: cleanParams }
+    );
+    return response.data.data;
   },
 
   async getProject(projectId: string): Promise<Project> {
-    return queryClient.fetchQuery({
-      queryKey: ['project', projectId],
-      queryFn: async () => {
-        const response = await api.get<ApiResponse<Project>>(`/projects/${projectId}`);
-        return response.data.data;
-      },
-      staleTime: 1000 * 30,
-    });
+    const response = await api.get<ApiResponse<Project>>(`/projects/${projectId}`);
+    return response.data.data;
   },
 
   async updateProject(projectId: string, data: UpdateProjectInput): Promise<Project> {
@@ -101,6 +91,7 @@ export const projectService = {
       `/projects/${projectId}/members`,
       { userId, role }
     );
+    queryClient.invalidateQueries({ queryKey: ['project', projectId] });
     return response.data.data;
   },
 
@@ -113,11 +104,13 @@ export const projectService = {
       `/projects/${projectId}/members/${userId}`,
       { role }
     );
+    queryClient.invalidateQueries({ queryKey: ['project', projectId] });
     return response.data.data;
   },
 
   async removeProjectMember(projectId: string, userId: string): Promise<void> {
     await api.delete(`/projects/${projectId}/members/${userId}`);
+    queryClient.invalidateQueries({ queryKey: ['project', projectId] });
   },
 
   async getProjectInvitations(projectId: string): Promise<WorkspaceInvitation[]> {

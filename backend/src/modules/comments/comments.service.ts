@@ -9,33 +9,50 @@ export class CommentsService {
   constructor(private readonly commentsRepo: CommentsRepository = new CommentsRepository()) {}
 
   async createComment(taskId: string, userId: string, input: CreateCommentInput) {
-    const task = await prisma.task.findUnique({
-      where: { id: taskId, deletedAt: null },
-      include: {
-        project: {
-          include: {
-            members: { select: { userId: true } }
-          }
-        },
-        assignees: { select: { userId: true } }
-      }
-    });
+    const [task, parent] = await Promise.all([
+      prisma.task.findFirst({
+        relationLoadStrategy: 'join',
+        where: { id: taskId, deletedAt: null },
+        select: {
+          id: true,
+          title: true,
+          projectId: true,
+          createdById: true,
+          project: {
+            select: {
+              workspaceId: true,
+              members: {
+                where: { userId },
+                select: { userId: true }
+              }
+            }
+          },
+          assignees: { select: { userId: true } }
+        }
+      }),
+      input.parentId
+        ? prisma.comment.findFirst({
+            where: { id: input.parentId, deletedAt: null },
+            select: { id: true, taskId: true, authorId: true }
+          })
+        : Promise.resolve(null)
+    ]);
 
     if (!task) {
       throw AppError.notFound('Task not found.');
     }
 
     // Verify user is a member of this project or workspace admin
-    const isProjectMember = task.project.members.some((m) => m.userId === userId);
+    const isProjectMember = task.project.members.length > 0;
     if (!isProjectMember) {
-      // Check workspace admin/owner
       const wsMember = await prisma.workspaceMember.findUnique({
         where: {
           workspaceId_userId: {
             workspaceId: task.project.workspaceId,
             userId
           }
-        }
+        },
+        select: { role: true }
       });
       if (!wsMember || (wsMember.role !== WorkspaceRole.OWNER && wsMember.role !== WorkspaceRole.ADMIN)) {
         throw AppError.forbidden('You do not have access to comment on this project task.');
@@ -45,7 +62,6 @@ export class CommentsService {
     // If parentId is specified, verify it belongs to this task
     let parentAuthorId: string | null = null;
     if (input.parentId) {
-      const parent = await this.commentsRepo.findById(input.parentId);
       if (!parent || parent.taskId !== taskId) {
         throw AppError.badRequest('Parent comment does not belong to this task.');
       }
@@ -59,19 +75,6 @@ export class CommentsService {
       parentId: input.parentId
     });
 
-    // Record Activity
-    await prisma.activityLog.create({
-      data: {
-        actorId: userId,
-        workspaceId: task.project.workspaceId,
-        projectId: task.projectId,
-        resourceType: 'task',
-        resourceId: task.id,
-        action: 'TASK_COMMENT_ADDED',
-        metadata: { commentId: comment.id, isReply: !!input.parentId }
-      }
-    });
-
     // Notify assignees & parent author
     const recipientsToNotify = new Set<string>();
     task.assignees.forEach((a) => recipientsToNotify.add(a.userId));
@@ -79,31 +82,53 @@ export class CommentsService {
     if (parentAuthorId && parentAuthorId !== userId) recipientsToNotify.add(parentAuthorId);
     recipientsToNotify.delete(userId); // Don't notify self
 
-    for (const recipientId of recipientsToNotify) {
-      await prisma.notification.create({
+    const recipientIds = [...recipientsToNotify];
+    const messagePreview = `New comment added to "${task.title}": "${input.content.slice(0, 100)}${input.content.length > 100 ? '...' : ''}"`;
+
+    await Promise.all([
+      prisma.activityLog.create({
         data: {
-          recipientId,
-          type: NotificationType.TASK_COMMENT_ADDED,
-          title: 'New Comment on Task',
-          message: `New comment added to "${task.title}": "${input.content.slice(0, 100)}${input.content.length > 100 ? '...' : ''}"`,
+          actorId: userId,
+          workspaceId: task.project.workspaceId,
+          projectId: task.projectId,
           resourceType: 'task',
-          resourceId: task.id
+          resourceId: task.id,
+          action: 'TASK_COMMENT_ADDED',
+          metadata: { commentId: comment.id, isReply: !!input.parentId }
         }
-      });
-    }
+      }),
+      ...(recipientIds.length > 0
+        ? [
+            prisma.notification.createMany({
+              data: recipientIds.map((recipientId) => ({
+                recipientId,
+                type: NotificationType.TASK_COMMENT_ADDED,
+                title: 'New Comment on Task',
+                message: messagePreview,
+                resourceType: 'task',
+                resourceId: task.id
+              }))
+            })
+          ]
+        : [])
+    ]);
 
     return comment;
   }
 
   async listTaskComments(taskId: string) {
-    const task = await prisma.task.findUnique({
-      where: { id: taskId, deletedAt: null }
-    });
+    const [task, comments] = await Promise.all([
+      prisma.task.findFirst({
+        where: { id: taskId, deletedAt: null },
+        select: { id: true }
+      }),
+      this.commentsRepo.listTaskComments(taskId)
+    ]);
     if (!task) {
       throw AppError.notFound('Task not found.');
     }
 
-    return this.commentsRepo.listTaskComments(taskId);
+    return comments;
   }
 
   async updateComment(commentId: string, userId: string, input: UpdateCommentInput) {
@@ -128,23 +153,26 @@ export class CommentsService {
     // Author can delete, or project MANAGER, or workspace ADMIN/OWNER
     const isAuthor = comment.authorId === userId;
     if (!isAuthor) {
-      const projMember = await prisma.projectMember.findUnique({
-        where: {
-          projectId_userId: {
-            projectId: comment.task.projectId,
-            userId
-          }
-        }
-      });
-
-      const wsMember = await prisma.workspaceMember.findUnique({
-        where: {
-          workspaceId_userId: {
-            workspaceId: comment.task.project.workspaceId,
-            userId
-          }
-        }
-      });
+      const [projMember, wsMember] = await Promise.all([
+        prisma.projectMember.findUnique({
+          where: {
+            projectId_userId: {
+              projectId: comment.task.projectId,
+              userId
+            }
+          },
+          select: { role: true }
+        }),
+        prisma.workspaceMember.findUnique({
+          where: {
+            workspaceId_userId: {
+              workspaceId: comment.task.project.workspaceId,
+              userId
+            }
+          },
+          select: { role: true }
+        })
+      ]);
 
       const isManager = projMember?.role === ProjectRole.MANAGER;
       const isWsAdmin = wsMember?.role === WorkspaceRole.ADMIN || wsMember?.role === WorkspaceRole.OWNER;

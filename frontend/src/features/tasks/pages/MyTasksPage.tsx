@@ -40,7 +40,7 @@ export const MyTasksPage: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const { data: tasks = [], isLoading } = useQuery({
-    queryKey: ['my-tasks'],
+    queryKey: ['my-tasks', 'all'],
     queryFn: async () => {
       const res = await taskService.getMyTasks();
       return Array.isArray(res) ? res : (res?.items || []);
@@ -58,7 +58,11 @@ export const MyTasksPage: React.FC = () => {
     e.stopPropagation();
     try {
       const isCompleted = Boolean(task.column?.isCompletedColumn || task.completedAt);
-      const boards = await boardService.getProjectBoards(task.projectId);
+      const boards = await queryClient.fetchQuery({
+        queryKey: ['project-boards', task.projectId],
+        queryFn: () => boardService.getProjectBoards(task.projectId),
+        staleTime: 1000 * 60 * 5,
+      });
       if (!boards.length || !boards[0].columns?.length) return;
 
       const columns = boards[0].columns;
@@ -66,7 +70,7 @@ export const MyTasksPage: React.FC = () => {
         ? columns.find((c) => c.isCompletedColumn) || columns[columns.length - 1]
         : columns.find((c) => !c.isCompletedColumn) || columns[0];
 
-      queryClient.setQueryData<Task[]>(['my-tasks'], (prev = []) =>
+      queryClient.setQueryData<Task[]>(['my-tasks', 'all'], (prev = []) =>
         prev.map((t) =>
           t.id === task.id
             ? ({
@@ -84,6 +88,8 @@ export const MyTasksPage: React.FC = () => {
       );
 
       await taskService.updateTask(task.id, { boardColumnId: targetCol.id });
+      queryClient.invalidateQueries({ queryKey: ['my-tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
       toast.success(!isCompleted ? 'Task completed! 🎉' : 'Task reopened');
     } catch {
       toast.error('Failed to update task');

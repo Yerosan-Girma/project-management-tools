@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, lazy, Suspense } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -19,20 +19,25 @@ import { useAuthStore } from '../../../stores/auth-store';
 import { useWorkspaceStore } from '../../../stores/workspace-store';
 import { projectService } from '../services/project.service';
 import { ProjectStatus, PriorityLevel } from '../../../types/project.types';
+import { useAppBootstrap } from '../../system/hooks/use-bootstrap';
 import { Button } from '../../../components/ui/Button';
 import { Input } from '../../../components/ui/Input';
 import { Select } from '../../../components/ui/Select';
 import { Badge } from '../../../components/ui/Badge';
 import { Avatar } from '../../../components/ui/Avatar';
 import { EmptyState } from '../../../components/ui/EmptyState';
-import { CreateProjectModal } from '../components/CreateProjectModal';
 import { PendingInvitationsBanner } from '../../invitations/components/PendingInvitationsBanner';
+
+const CreateProjectModal = lazy(() =>
+  import('../components/CreateProjectModal').then((m) => ({ default: m.CreateProjectModal }))
+);
 
 type ViewMode = 'table' | 'grid';
 
 export const ProjectsPage: React.FC = () => {
   const { user } = useAuthStore();
   const { currentWorkspace } = useWorkspaceStore();
+  const { isBootstrapping } = useAppBootstrap();
   const isGuest =
     currentWorkspace?.role === 'GUEST' ||
     currentWorkspace?.members?.find((m) => m.userId === user?.id)?.role === 'GUEST';
@@ -52,13 +57,21 @@ export const ProjectsPage: React.FC = () => {
     return params;
   }, [statusFilter, priorityFilter]);
 
-  const { data: projects = [], isLoading } = useQuery({
-    queryKey: ['workspace-projects', currentWorkspace?.id, queryParams],
-    queryFn: () => projectService.getWorkspaceProjects(currentWorkspace!.id, queryParams),
-    enabled: Boolean(currentWorkspace?.id),
+  const hasProjectFilters = Boolean(queryParams?.status || queryParams?.priority);
+  const { data: projects = [], isLoading: isQueryLoading } = useQuery({
+    queryKey: hasProjectFilters
+      ? ['workspace-projects', currentWorkspace?.id, queryParams]
+      : ['workspace-projects', currentWorkspace?.id],
+    queryFn: () =>
+      projectService.getWorkspaceProjects(
+        currentWorkspace!.id,
+        hasProjectFilters ? queryParams : undefined
+      ),
+    enabled: Boolean(currentWorkspace?.id && !isBootstrapping),
     staleTime: 1000 * 30,
     placeholderData: (previousData) => previousData,
   });
+  const isLoading = isBootstrapping || isQueryLoading;
 
   const loadProjects = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['workspace-projects', currentWorkspace?.id] });
@@ -539,11 +552,15 @@ export const ProjectsPage: React.FC = () => {
       )}
 
       {/* Create Project Modal */}
-      <CreateProjectModal
-        isOpen={isCreateOpen}
-        onClose={handleCloseCreate}
-        onCreated={loadProjects}
-      />
+      {isCreateOpen && (
+        <Suspense fallback={null}>
+          <CreateProjectModal
+            isOpen={isCreateOpen}
+            onClose={handleCloseCreate}
+            onCreated={loadProjects}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

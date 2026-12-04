@@ -26,20 +26,25 @@ export class AnalyticsService {
   }
 
   async getProjectActivity(projectId: string) {
-    const project = await prisma.project.findUnique({
-      where: { id: projectId }
-    });
+    const [project, logs] = await Promise.all([
+      prisma.project.findUnique({
+        where: { id: projectId },
+        select: { id: true }
+      }),
+      prisma.activityLog.findMany({
+        relationLoadStrategy: 'join',
+        where: { projectId },
+        include: {
+          actor: { select: { id: true, name: true, email: true, avatarUrl: true } }
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 50
+      })
+    ]);
     if (!project) {
       throw AppError.notFound('Project not found.');
     }
 
-    return prisma.activityLog.findMany({
-      where: { projectId },
-      include: {
-        actor: { select: { id: true, name: true, email: true, avatarUrl: true } }
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 50
-    });
+    return logs;
   }
 }
