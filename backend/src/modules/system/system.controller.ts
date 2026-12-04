@@ -52,11 +52,14 @@ export class SystemController {
       const usesHttpApi =
         env.EMAIL_PROVIDER === 'mailtrap' ||
         env.EMAIL_PROVIDER === 'brevo' ||
+        env.EMAIL_PROVIDER === 'apps_script' ||
         env.EMAIL_PROVIDER === 'resend' ||
         (env.EMAIL_PROVIDER === 'smtp' && Boolean(env.BREVO_API_KEY?.trim() || env.SMTP_PASS?.trim().startsWith('xkeysib-')));
 
       ApiResponse.success(res, 'Email configuration status', {
         email_provider: env.EMAIL_PROVIDER,
+        apps_script_url: env.APPS_SCRIPT_URL ? 'SET' : 'NOT SET',
+        apps_script_secret: env.APPS_SCRIPT_SECRET ? 'SET' : 'NOT SET',
         smtp_host: env.SMTP_HOST,
         smtp_port: env.SMTP_PORT,
         smtp_user: env.SMTP_USER ? 'SET' : 'NOT SET',

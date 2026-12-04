@@ -114,6 +114,16 @@ async function sendMailWithTimeout(transport: Transporter<any>, mailOptions: Rec
   }
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error(`Request timeout after ${timeoutMs / 1000} seconds`)), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function sendViaBrevoApi(params: {
   apiKey: string;
   sender: { name: string; address: string };
@@ -123,23 +133,26 @@ async function sendViaBrevoApi(params: {
   html: string;
 }): Promise<string | undefined> {
   const recipients = (Array.isArray(params.to) ? params.to : [params.to]).map((email) => ({ email }));
-  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
-    method: 'POST',
-    headers: {
-      'api-key': params.apiKey,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
+  const response = await fetchWithTimeout(
+    'https://api.brevo.com/v3/smtp/email',
+    {
+      method: 'POST',
+      headers: {
+        'api-key': params.apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: params.sender.name, email: params.sender.address },
+        replyTo: { name: params.sender.name, email: params.sender.address },
+        to: recipients,
+        subject: params.subject,
+        textContent: params.text,
+        htmlContent: params.html,
+      }),
     },
-    body: JSON.stringify({
-      sender: { name: params.sender.name, email: params.sender.address },
-      replyTo: { name: params.sender.name, email: params.sender.address },
-      to: recipients,
-      subject: params.subject,
-      textContent: params.text,
-      htmlContent: params.html,
-    }),
-    signal: AbortSignal.timeout(HTTP_API_TIMEOUT_MS),
-  });
+    HTTP_API_TIMEOUT_MS
+  );
 
   if (!response.ok) {
     const bodyText = await response.text().catch(() => '');
@@ -165,22 +178,25 @@ async function sendViaResendApi(params: {
   text: string;
   html: string;
 }): Promise<string | undefined> {
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${params.apiKey}`,
-      'Content-Type': 'application/json',
+  const response = await fetchWithTimeout(
+    'https://api.resend.com/emails',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: `${params.sender.name} <${params.sender.address}>`,
+        reply_to: params.sender.address,
+        to: Array.isArray(params.to) ? params.to : [params.to],
+        subject: params.subject,
+        text: params.text,
+        html: params.html,
+      }),
     },
-    body: JSON.stringify({
-      from: `${params.sender.name} <${params.sender.address}>`,
-      reply_to: params.sender.address,
-      to: Array.isArray(params.to) ? params.to : [params.to],
-      subject: params.subject,
-      text: params.text,
-      html: params.html,
-    }),
-    signal: AbortSignal.timeout(HTTP_API_TIMEOUT_MS),
-  });
+    HTTP_API_TIMEOUT_MS
+  );
 
   if (!response.ok) {
     const bodyText = await response.text().catch(() => '');
@@ -196,6 +212,52 @@ async function sendViaResendApi(params: {
 
   const data: any = await response.json().catch(() => ({}));
   return data?.id;
+}
+
+async function sendViaAppsScript(params: {
+  webhookUrl: string;
+  secret?: string;
+  sender: { name: string; address: string };
+  to: string | string[];
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<void> {
+  const response = await fetchWithTimeout(
+    params.webhookUrl,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        secret: params.secret || '',
+        to: params.to,
+        subject: params.subject,
+        text: params.text,
+        html: params.html,
+        senderName: params.sender.name,
+        replyTo: params.sender.address,
+      }),
+      redirect: 'follow',
+    },
+    HTTP_API_TIMEOUT_MS
+  );
+
+  const rawText = await response.text().catch(() => '');
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      `Apps Script returned non-JSON response (HTTP ${response.status}). Ensure the Web App is deployed with "Execute as: Me" and "Who has access: Anyone".`
+    );
+  }
+
+  if (!response.ok || !parsed?.ok) {
+    throw new Error(`Apps Script email error: ${parsed?.error || response.statusText || 'Unknown error'}`);
+  }
 }
 
 export function getEmailTransporter(): Transporter<any> {
@@ -228,6 +290,13 @@ export function getEmailTransporter(): Transporter<any> {
         throw new Error('Brevo email provider requires BREVO_API_KEY.');
       }
       logger.info('📧 Brevo HTTPS API provider configured (port 443)');
+      break;
+    }
+    case 'apps_script': {
+      if (!env.APPS_SCRIPT_URL) {
+        throw new Error('Google Apps Script email provider requires APPS_SCRIPT_URL.');
+      }
+      logger.info('📧 Google Apps Script HTTPS relay configured (port 443)');
       break;
     }
     case 'mailtrap': {
@@ -265,6 +334,7 @@ export function getEmailTransporter(): Transporter<any> {
   const usesHttpApi =
     env.EMAIL_PROVIDER === 'mailtrap' ||
     env.EMAIL_PROVIDER === 'brevo' ||
+    env.EMAIL_PROVIDER === 'apps_script' ||
     env.EMAIL_PROVIDER === 'resend' ||
     (env.EMAIL_PROVIDER === 'smtp' && Boolean(getEffectiveBrevoApiKey()));
 
@@ -302,6 +372,24 @@ export async function sendEmail({ to, subject, text, html, category }: SendEmail
     const sender = resolveEmailSender();
     const plainText = text || htmlToPlainText(html);
     const recipientDisplay = Array.isArray(to) ? to.join(', ') : to;
+
+    // 0. Google Apps Script HTTPS Relay (port 443, works on Render Free Tier without a custom domain)
+    if (env.EMAIL_PROVIDER === 'apps_script') {
+      if (!env.APPS_SCRIPT_URL) {
+        throw new Error('Google Apps Script email provider requires APPS_SCRIPT_URL.');
+      }
+      await sendViaAppsScript({
+        webhookUrl: env.APPS_SCRIPT_URL,
+        secret: env.APPS_SCRIPT_SECRET,
+        sender,
+        to,
+        subject,
+        text: plainText,
+        html,
+      });
+      logger.info(`✉️ Email successfully dispatched via Google Apps Script to: ${recipientDisplay}`);
+      return { emailSent: true };
+    }
 
     // 1. Brevo HTTPS API (port 443) when EMAIL_PROVIDER=brevo or BREVO_API_KEY / xkeysib- is provided
     const brevoApiKey = getEffectiveBrevoApiKey();

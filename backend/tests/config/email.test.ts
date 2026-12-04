@@ -17,6 +17,8 @@ const originalEnv = {
   SMTP_PASS: env.SMTP_PASS,
   SENDER_EMAIL: env.SENDER_EMAIL,
   BREVO_API_KEY: env.BREVO_API_KEY,
+  APPS_SCRIPT_URL: env.APPS_SCRIPT_URL,
+  APPS_SCRIPT_SECRET: env.APPS_SCRIPT_SECRET,
   EMAIL_FROM: env.EMAIL_FROM,
   MAILTRAP_TOKEN: env.MAILTRAP_TOKEN,
   RESEND_API_KEY: env.RESEND_API_KEY,
@@ -33,6 +35,8 @@ describe('Email delivery configuration', () => {
     env.SMTP_PASS = undefined;
     env.SENDER_EMAIL = undefined;
     env.BREVO_API_KEY = undefined;
+    env.APPS_SCRIPT_URL = undefined;
+    env.APPS_SCRIPT_SECRET = undefined;
     env.EMAIL_FROM = 'TeamFlow <noreply@teamflow.app>';
     env.MAILTRAP_TOKEN = undefined;
     env.RESEND_API_KEY = undefined;
@@ -213,5 +217,54 @@ describe('Email delivery configuration', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer re_test_key' }),
       })
     );
+  });
+
+  it('sends via Google Apps Script HTTPS relay when EMAIL_PROVIDER=apps_script', async () => {
+    env.EMAIL_PROVIDER = 'apps_script';
+    env.APPS_SCRIPT_URL = 'https://script.google.com/macros/s/test-deploy/exec';
+    env.APPS_SCRIPT_SECRET = 'shared-secret-123';
+    env.SENDER_EMAIL = 'yerosang463@gmail.com';
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true }),
+    } as Response);
+
+    const result = await sendEmail({
+      to: 'teammate@example.com',
+      subject: 'Join Project',
+      html: '<p>Click the invite link</p>',
+    });
+
+    expect(result.emailSent).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://script.google.com/macros/s/test-deploy/exec',
+      expect.objectContaining({
+        method: 'POST',
+        redirect: 'follow',
+        body: expect.stringContaining('"secret":"shared-secret-123"'),
+      })
+    );
+  });
+
+  it('surfaces a helpful error if Google Apps Script Web App access is not set to Anyone', async () => {
+    env.EMAIL_PROVIDER = 'apps_script';
+    env.APPS_SCRIPT_URL = 'https://script.google.com/macros/s/test-deploy/exec';
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => '<html><title>Sign in - Google Accounts</title></html>',
+    } as Response);
+
+    const result = await sendEmail({
+      to: 'teammate@example.com',
+      subject: 'Join Project',
+      html: '<p>Click the invite link</p>',
+    });
+
+    expect(result.emailSent).toBe(false);
+    expect(result.errorMessage).toContain('Who has access: Anyone');
   });
 });
