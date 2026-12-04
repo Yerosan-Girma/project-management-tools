@@ -22,40 +22,33 @@ function escapeHtml(value: string): string {
 }
 
 function renderInvitationEmailHtml(params: {
-  subtitle: string;
-  heading: string;
   bodyHtml: string;
   ctaLabel: string;
   ctaUrl: string;
-  footerNoteHtml: string;
+  inviterName: string;
+  footerNote: string;
 }): string {
-  const safeSubtitle = escapeHtml(params.subtitle);
-  const safeHeading = escapeHtml(params.heading);
   const safeCtaLabel = escapeHtml(params.ctaLabel);
   const safeCtaUrl = escapeHtml(params.ctaUrl);
+  const safeInviterName = escapeHtml(params.inviterName);
+  const safeFooterNote = escapeHtml(params.footerNote);
 
   return `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 32px 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
-      <div style="text-align: center; margin-bottom: 24px;">
-        <h1 style="color: #4f46e5; margin: 0; font-size: 24px; font-weight: 700;">TeamFlow</h1>
-        <p style="color: #64748b; font-size: 14px; margin-top: 4px;">${safeSubtitle}</p>
-      </div>
-      <div style="border-top: 1px solid #f1f5f9; padding-top: 20px;">
-        <h2 style="color: #1e293b; font-size: 18px; margin-bottom: 12px;">${safeHeading}</h2>
-        ${params.bodyHtml}
-        <div style="text-align: center; margin-bottom: 28px;">
-          <a href="${safeCtaUrl}" style="background-color: #4f46e5; color: #ffffff; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 15px; display: inline-block;">
-            ${safeCtaLabel}
-          </a>
-        </div>
-        <p style="color: #94a3b8; font-size: 12px; line-height: 1.4; border-top: 1px solid #f1f5f9; padding-top: 16px;">
-          Or paste this link into your browser:<br/>
-          <a href="${safeCtaUrl}" style="color: #6366f1; word-break: break-all;">${safeCtaUrl}</a>
-        </p>
-        <p style="color: #94a3b8; font-size: 12px; margin-top: 8px;">
-          ${params.footerNoteHtml}
-        </p>
-      </div>
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #1e293b; font-size: 15px; line-height: 1.6;">
+      <p style="margin: 0 0 14px 0;">Hello,</p>
+      ${params.bodyHtml}
+      <p style="margin: 22px 0;">
+        <a href="${safeCtaUrl}" style="background-color: #4f46e5; color: #ffffff; padding: 11px 22px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 14px; display: inline-block;">
+          ${safeCtaLabel}
+        </a>
+      </p>
+      <p style="color: #64748b; font-size: 13px; margin: 18px 0 14px 0;">
+        ${safeFooterNote}
+      </p>
+      <p style="margin: 0; color: #334155; font-size: 14px;">
+        Best,<br/>
+        <strong>${safeInviterName}</strong> (via TeamFlow)
+      </p>
     </div>
   `;
 }
@@ -133,7 +126,7 @@ export class InvitationsService {
       }),
       prisma.user.findUnique({
         where: { id: inviterId },
-        select: { platformRole: true }
+        select: { name: true, platformRole: true }
       }),
       prisma.user.findUnique({
         where: { email: cleanEmail },
@@ -167,6 +160,8 @@ export class InvitationsService {
       throw AppError.conflict('User is already a member of this workspace.');
     }
 
+    const inviterName = inviterUser?.name?.trim() || 'A teammate';
+
     // 4. Handle existing pending invitation - refresh token and resend email
     if (pendingInvitation) {
       const token = crypto.randomBytes(32).toString('hex');
@@ -183,7 +178,7 @@ export class InvitationsService {
 
       const [trackedInvitation] = await Promise.all([
         this.deliverAndTrackInvitationEmail(updatedInvitation, () =>
-          this.dispatchInvitationEmail(workspace.name, cleanEmail, input.role, token)
+          this.dispatchInvitationEmail(workspace.name, cleanEmail, input.role, token, inviterName)
         ),
         existingUser
           ? NotificationJob.createAndDispatch({
@@ -229,7 +224,7 @@ export class InvitationsService {
     // 6. Dispatch email, in-app notification, and audit log concurrently
     const [trackedInvitation] = await Promise.all([
       this.deliverAndTrackInvitationEmail(invitation, () =>
-        this.dispatchInvitationEmail(workspace.name, cleanEmail, input.role, token)
+        this.dispatchInvitationEmail(workspace.name, cleanEmail, input.role, token, inviterName)
       ),
       existingUser
         ? NotificationJob.createAndDispatch({
@@ -261,34 +256,32 @@ export class InvitationsService {
     workspaceName: string,
     email: string,
     role: string,
-    token: string
+    token: string,
+    inviterName: string = 'A teammate'
   ): Promise<{ emailSent: boolean; errorMessage?: string }> {
     const inviteUrl = `${env.FRONTEND_URL}/invitations/${token}`;
     const safeWorkspaceName = escapeHtml(workspaceName);
     const safeRole = escapeHtml(role);
-    const textContent = `You have been invited to join ${workspaceName} as ${role} on TeamFlow.\n\nClick the link below to accept your invitation and join the team:\n${inviteUrl}\n\nThis invitation link expires in 7 days. If you did not expect this email, you can safely ignore it.`;
+    const safeInviterName = escapeHtml(inviterName);
+    const textContent = `Hello,\n\n${inviterName} invited you to join the "${workspaceName}" workspace on TeamFlow as ${role}.\n\nOpen your invitation here:\n${inviteUrl}\n\nThis invitation remains active for 7 days.\n\nBest,\n${inviterName}`;
 
     try {
       const result = await sendEmail({
         to: email,
-        subject: `You've been invited to join ${workspaceName} as ${role} on TeamFlow`,
+        subject: `${inviterName} invited you to join ${workspaceName}`,
         text: textContent,
         category: 'workspace_invitation',
+        senderName: inviterName,
         html: renderInvitationEmailHtml({
-          subtitle: 'Collaborative Workspace Platform',
-          heading: "You've Been Invited!",
-          ctaLabel: 'Accept Invitation & Join',
+          ctaLabel: 'Accept Invitation',
           ctaUrl: inviteUrl,
+          inviterName,
           bodyHtml: `
-            <p style="color: #475569; font-size: 15px; line-height: 1.5; margin-bottom: 16px;">
-              You have been invited to join <strong>${safeWorkspaceName}</strong> with the role of
-              <span style="background-color: #e0e7ff; color: #3730a3; padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 13px;">${safeRole}</span>.
-            </p>
-            <p style="color: #475569; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">
-              As an invited member, you'll be able to collaborate on projects, track tasks, and participate in team boards.
+            <p style="margin: 0 0 14px 0;">
+              <strong>${safeInviterName}</strong> invited you to collaborate in the <strong>${safeWorkspaceName}</strong> workspace on TeamFlow as <strong>${safeRole}</strong>.
             </p>
           `,
-          footerNoteHtml: 'This invitation link expires in 7 days. If you did not expect this email, you can safely ignore it.',
+          footerNote: 'This invitation link remains active for 7 days.',
         }),
       });
       return result;
@@ -304,35 +297,33 @@ export class InvitationsService {
     projectName: string,
     email: string,
     projectRole: string,
-    token: string
+    token: string,
+    inviterName: string = 'A teammate'
   ): Promise<{ emailSent: boolean; errorMessage?: string }> {
     const inviteUrl = `${env.FRONTEND_URL}/invitations/${token}`;
     const safeWorkspaceName = escapeHtml(workspaceName);
     const safeProjectName = escapeHtml(projectName);
     const safeProjectRole = escapeHtml(projectRole);
-    const textContent = `You have been invited to collaborate on the project "${projectName}" inside the "${workspaceName}" workspace as a ${projectRole} on TeamFlow.\n\nClick the link below to accept your project invitation and join the board:\n${inviteUrl}\n\nThis invitation link expires in 7 days. If you did not expect this email, you can safely ignore it.`;
+    const safeInviterName = escapeHtml(inviterName);
+    const textContent = `Hello,\n\n${inviterName} invited you to collaborate on the project "${projectName}" (${workspaceName}) on TeamFlow as ${projectRole}.\n\nOpen your invitation here:\n${inviteUrl}\n\nThis invitation remains active for 7 days.\n\nBest,\n${inviterName}`;
 
     try {
       const result = await sendEmail({
         to: email,
-        subject: `You've been invited to project "${projectName}" on TeamFlow`,
+        subject: `${inviterName} invited you to ${projectName}`,
         text: textContent,
         category: 'project_invitation',
+        senderName: inviterName,
         html: renderInvitationEmailHtml({
-          subtitle: 'Project Deliverables & Kanban',
-          heading: "You've Been Invited to a Project!",
-          ctaLabel: 'Accept Project Invitation & Join',
+          ctaLabel: 'Open Project Invitation',
           ctaUrl: inviteUrl,
+          inviterName,
           bodyHtml: `
-            <p style="color: #475569; font-size: 15px; line-height: 1.5; margin-bottom: 16px;">
-              You have been invited to join the project <strong>${safeProjectName}</strong> inside the <strong>${safeWorkspaceName}</strong> workspace with the role of
-              <span style="background-color: #e0e7ff; color: #3730a3; padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 13px;">${safeProjectRole}</span>.
-            </p>
-            <p style="color: #475569; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">
-              As a project collaborator, you can manage tasks, organize cards on the Kanban board, and collaborate directly with your team.
+            <p style="margin: 0 0 14px 0;">
+              <strong>${safeInviterName}</strong> invited you to collaborate on project <strong>${safeProjectName}</strong> inside <strong>${safeWorkspaceName}</strong> as <strong>${safeProjectRole}</strong>.
             </p>
           `,
-          footerNoteHtml: 'This invitation link expires in 7 days. If you did not expect this email, you can safely ignore it.',
+          footerNote: 'This invitation link remains active for 7 days.',
         }),
       });
       return result;
@@ -348,35 +339,33 @@ export class InvitationsService {
     projectName: string,
     email: string,
     projectRole: string,
-    projectId: string
+    projectId: string,
+    inviterName: string = 'A teammate'
   ): Promise<{ emailSent: boolean; errorMessage?: string }> {
     const projectUrl = `${env.FRONTEND_URL}/projects/${projectId}`;
     const safeWorkspaceName = escapeHtml(workspaceName);
     const safeProjectName = escapeHtml(projectName);
     const safeProjectRole = escapeHtml(projectRole);
-    const textContent = `You have been added directly to project "${projectName}" inside the "${workspaceName}" workspace as a ${projectRole} on TeamFlow.\n\nOpen your project board now:\n${projectUrl}\n\nSince you are already a member of this workspace, your access has been granted immediately!`;
+    const safeInviterName = escapeHtml(inviterName);
+    const textContent = `Hello,\n\n${inviterName} added you to the project "${projectName}" inside "${workspaceName}" on TeamFlow as ${projectRole}.\n\nOpen the project here:\n${projectUrl}\n\nBest,\n${inviterName}`;
 
     try {
       const result = await sendEmail({
         to: email,
-        subject: `You've been added to project "${projectName}" on TeamFlow`,
+        subject: `${inviterName} added you to ${projectName}`,
         text: textContent,
         category: 'project_member_added',
+        senderName: inviterName,
         html: renderInvitationEmailHtml({
-          subtitle: 'Project Deliverables & Kanban',
-          heading: "You've Been Added to a Project!",
-          ctaLabel: 'Go to Project Board',
+          ctaLabel: 'Open Project Board',
           ctaUrl: projectUrl,
+          inviterName,
           bodyHtml: `
-            <p style="color: #475569; font-size: 15px; line-height: 1.5; margin-bottom: 16px;">
-              You have been added to the project <strong>${safeProjectName}</strong> in workspace <strong>${safeWorkspaceName}</strong> as a
-              <span style="background-color: #e0e7ff; color: #3730a3; padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 13px;">${safeProjectRole}</span>.
-            </p>
-            <p style="color: #475569; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">
-              Because you are already a member of this workspace, your access has been granted immediately. You can view tasks and start collaborating right away!
+            <p style="margin: 0 0 14px 0;">
+              <strong>${safeInviterName}</strong> added you to project <strong>${safeProjectName}</strong> inside <strong>${safeWorkspaceName}</strong> as <strong>${safeProjectRole}</strong>.
             </p>
           `,
-          footerNoteHtml: 'If you did not expect this notification, please check with your workspace administrator.',
+          footerNote: 'You already have workspace access, so you can view the board right away.',
         }),
       });
       return result;
@@ -514,13 +503,16 @@ export class InvitationsService {
       deliveryStatus: InvitationDeliveryStatus.RETRYING,
     });
 
+    const inviterName = updatedInvitation.inviter?.name?.trim() || 'A teammate';
+
     const [trackedInvitation] = await Promise.all([
       this.deliverAndTrackInvitationEmail(updatedInvitation, () =>
         this.dispatchInvitationEmail(
           invitation.workspace.name,
           invitation.email,
           invitation.role,
-          token
+          token,
+          inviterName
         )
       ),
       authorizationService.recordAuditLog({
@@ -560,7 +552,11 @@ export class InvitationsService {
     const workspaceId = project.workspaceId;
 
     // Check permissions
-    const inviterUser = await prisma.user.findUnique({ where: { id: inviterId } });
+    const inviterUser = await prisma.user.findUnique({
+      where: { id: inviterId },
+      select: { name: true, platformRole: true },
+    });
+    const inviterName = inviterUser?.name?.trim() || 'A teammate';
     const isPlatformAdmin = inviterUser?.platformRole === PlatformRole.PLATFORM_ADMIN;
 
     const { allowed } = await authorizationService.hasProjectPermission(
@@ -613,7 +609,8 @@ export class InvitationsService {
             project.name,
             existingUser.email,
             input.role,
-            projectId
+            projectId,
+            inviterName
           ),
           authorizationService.recordAuditLog({
             actorId: inviterId,
@@ -673,7 +670,8 @@ export class InvitationsService {
             project.name,
             cleanEmail,
             input.role,
-            token
+            token,
+            inviterName
           )
         ),
         authorizationService.recordAuditLog({
@@ -727,7 +725,8 @@ export class InvitationsService {
           project.name,
           cleanEmail,
           input.role,
-          token
+          token,
+          inviterName
         )
       ),
       authorizationService.recordAuditLog({
@@ -788,6 +787,8 @@ export class InvitationsService {
       select: { id: true }
     });
 
+    const inviterName = updatedInvitation.inviter?.name?.trim() || 'A teammate';
+
     const [trackedInvitation] = await Promise.all([
       this.deliverAndTrackInvitationEmail(updatedInvitation, () =>
         this.dispatchProjectInvitationEmail(
@@ -795,7 +796,8 @@ export class InvitationsService {
           invitation.project?.name || 'Project',
           invitation.email,
           invitation.projectRole || 'MEMBER',
-          token
+          token,
+          inviterName
         )
       ),
       authorizationService.recordAuditLog({

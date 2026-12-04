@@ -218,6 +218,7 @@ async function sendViaAppsScript(params: {
   webhookUrl: string;
   secret?: string;
   sender: { name: string; address: string };
+  senderName?: string;
   to: string | string[];
   subject: string;
   text: string;
@@ -237,8 +238,7 @@ async function sendViaAppsScript(params: {
         subject: params.subject,
         text: params.text,
         html: params.html,
-        senderName: params.sender.name,
-        replyTo: params.sender.address,
+        senderName: params.senderName || params.sender.name,
       }),
       redirect: 'follow',
     },
@@ -365,11 +365,13 @@ export interface SendEmailOptions {
   text?: string;
   html: string;
   category?: string;
+  senderName?: string;
 }
 
-export async function sendEmail({ to, subject, text, html, category }: SendEmailOptions): Promise<{ emailSent: boolean; errorMessage?: string }> {
+export async function sendEmail({ to, subject, text, html, category, senderName }: SendEmailOptions): Promise<{ emailSent: boolean; errorMessage?: string }> {
   try {
-    const sender = resolveEmailSender();
+    const baseSender = resolveEmailSender();
+    const sender = senderName ? { ...baseSender, name: senderName } : baseSender;
     const plainText = text || htmlToPlainText(html);
     const recipientDisplay = Array.isArray(to) ? to.join(', ') : to;
 
@@ -382,6 +384,7 @@ export async function sendEmail({ to, subject, text, html, category }: SendEmail
         webhookUrl: env.APPS_SCRIPT_URL,
         secret: env.APPS_SCRIPT_SECRET,
         sender,
+        senderName: sender.name,
         to,
         subject,
         text: plainText,

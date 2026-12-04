@@ -206,7 +206,7 @@ describe('Workspaces Module Integration Tests', () => {
       expect(resendRes.body.data.emailError).toBeNull();
       expect(sendMailMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          from: { name: 'TeamFlow', address: 'yerosang463@gmail.com' },
+          from: { name: 'Invite Owner', address: 'yerosang463@gmail.com' },
           to: 'teammate@example.com',
           subject: expect.stringContaining('Mail Tracking Workspace'),
         })
